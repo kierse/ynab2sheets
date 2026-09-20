@@ -1,6 +1,6 @@
 import pytest
 
-from ynab2sheets.cli import main
+from ynab2sheets.cli import build_parser, main
 
 
 def test_rename_is_available_as_a_subcommand(
@@ -11,6 +11,12 @@ def test_rename_is_available_as_a_subcommand(
 
     assert exit_status.value.code == 0
     assert "usage: ynab2sheets rename" in capsys.readouterr().out
+
+
+def test_verbose_is_available_at_the_top_level() -> None:
+    args = build_parser().parse_args(["--verbose", "sync"])
+
+    assert args.verbose is True
 
 
 def test_sync_reports_that_it_is_not_implemented(

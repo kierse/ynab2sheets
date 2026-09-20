@@ -68,6 +68,17 @@ If the virtual environment is not activated, run the command directly:
 ./.venv/bin/ynab2sheets --help
 ```
 
+Add `--verbose` before the subcommand to show safe progress information while
+troubleshooting:
+
+```sh
+ynab2sheets --verbose rename --spreadsheet-id "your-google-spreadsheet-id" ...
+```
+
+If the token path exists but contains an empty or malformed file, the command
+will tell you to delete that token file and rerun it. The browser authorization
+flow will create a replacement token.
+
 Install the development tools before running tests or linting:
 
 ```sh

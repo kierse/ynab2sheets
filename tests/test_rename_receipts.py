@@ -7,6 +7,7 @@ from ynab2sheets.rename_receipts import (
     LedgerRow,
     add_arguments,
     create_rename_plans,
+    get_google_services,
     make_receipt_stem,
     parse_drive_file_id,
     read_google_sheet,
@@ -139,6 +140,14 @@ def test_parse_drive_file_id() -> None:
         == "abc_123-XYZ"
     )
     assert parse_drive_file_id("https://example.test/no-file") is None
+
+
+def test_get_google_services_explains_an_invalid_token_file(tmp_path: Path) -> None:
+    token_path = tmp_path / "token.json"
+    token_path.write_text("not json", encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="not valid JSON"):
+        get_google_services(tmp_path / "client.json", token_path)
 
 
 def test_read_google_sheet_reads_values_and_receipt_hyperlinks() -> None:

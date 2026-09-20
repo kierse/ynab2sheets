@@ -6,6 +6,7 @@ The command is intentionally a dry run unless --apply is supplied.
 from __future__ import annotations
 
 import argparse
+import logging
 import re
 from collections import defaultdict
 from dataclasses import dataclass
@@ -30,6 +31,7 @@ RELATIONSHIPS_NAMESPACE = (
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 )
 NAMESPACES = {"main": SPREADSHEET_NAMESPACE}
+LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -285,18 +287,31 @@ def get_google_services(
 
     credentials: Any | None = None
     if token_path.exists():
-        credentials = Credentials.from_authorized_user_file(token_path, GOOGLE_SCOPES)
+        LOGGER.info("Loading saved Google authorization from %s.", token_path)
+        try:
+            credentials = Credentials.from_authorized_user_file(
+                token_path, GOOGLE_SCOPES
+            )
+        except (OSError, ValueError) as error:
+            raise RuntimeError(
+                f"The token file {token_path} is not valid JSON. "
+                "Delete that token file and rerun the command to authorize again."
+            ) from error
     if credentials and not credentials.has_scopes(GOOGLE_SCOPES):
+        LOGGER.info("Saved authorization lacks required scopes; reauthorization needed.")
         credentials = None
     if credentials and credentials.expired and credentials.refresh_token:
+        LOGGER.info("Refreshing expired Google authorization.")
         credentials.refresh(Request())
     if not credentials or not credentials.valid:
+        LOGGER.info("Opening a browser for Google authorization.")
         flow = InstalledAppFlow.from_client_secrets_file(
             credentials_path, GOOGLE_SCOPES
         )
         credentials = flow.run_local_server(port=0)
     token_path.parent.mkdir(parents=True, exist_ok=True)
     token_path.write_text(credentials.to_json(), encoding="utf-8")
+    LOGGER.info("Saved Google authorization to %s.", token_path)
     return (
         build("drive", "v3", credentials=credentials),
         build("sheets", "v4", credentials=credentials),
@@ -357,17 +372,21 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 def run(args: argparse.Namespace) -> int:
     """Run the receipt renaming operation with already-parsed CLI arguments."""
+    LOGGER.info("Preparing a receipt rename preview for %s.", args.year)
     drive_service, sheets_service = get_google_services(
         args.credentials, args.token
     )
     if args.spreadsheet_id:
+        LOGGER.info("Reading ledger rows from Google Sheets tab %s.", args.sheet)
         source_rows = read_google_sheet(
             sheets_service, args.spreadsheet_id, args.sheet
         )
     else:
+        LOGGER.info("Reading ledger rows from XLSX tab %s.", args.sheet)
         source_rows = read_xlsx_sheet(args.ledger, args.sheet)
     rows = ledger_rows_for_year(source_rows, args.year)
     plans = create_rename_plans(rows)
+    LOGGER.info("Found %d linked ledger rows and %d unique receipt files.", len(rows), len(plans))
     print(f"Found {len(plans)} receipt file(s) linked from {args.year} Ledger rows.")
     changed = rename_receipts(drive_service, plans, args.apply)
     verb = "Renamed" if args.apply else "Would rename"

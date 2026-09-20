@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 from collections.abc import Callable
 
 from ynab2sheets import rename_receipts
@@ -25,6 +26,11 @@ def build_parser() -> argparse.ArgumentParser:
         prog="ynab2sheets",
         description="Tools for maintaining a YNAB-backed rental ledger.",
     )
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="Show progress information without revealing credentials or tokens.",
+    )
     subcommands = parser.add_subparsers(dest="command", required=True)
 
     rename_parser = subcommands.add_parser(
@@ -44,5 +50,9 @@ def build_parser() -> argparse.ArgumentParser:
 def main(arguments: list[str] | None = None) -> None:
     """Run one ynab2sheets subcommand."""
     args = build_parser().parse_args(arguments)
+    logging.basicConfig(
+        level=logging.INFO if args.verbose else logging.WARNING,
+        format="%(levelname)s: %(message)s",
+    )
     handler: CommandHandler = args.handler
     raise SystemExit(handler(args))
