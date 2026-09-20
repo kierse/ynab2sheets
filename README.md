@@ -5,7 +5,7 @@ or Google credentials belong in this repository.
 
 ## Rename 2026 receipt files
 
-`ynab2sheets-rename-receipts` reads receipt links from the `Ledger` sheet of an
+`ynab2sheets rename` reads receipt links from the `Ledger` sheet of an
 XLSX workbook and renames the linked Google Drive files. It changes only Drive
 filenames; a Drive file's ID and existing share links remain the same.
 
@@ -35,7 +35,7 @@ YYYY-MM-DD — Payee — 123.45 — memo.pdf
 3. Run a dry run. The first run opens a browser for Google authorization:
 
    ```sh
-   ynab2sheets-rename-receipts \
+   ynab2sheets rename \
      --ledger "/path/to/Ledger.xlsx" \
      --credentials "/path/to/google-oauth-client.json" \
      --token "/path/outside/repository/ynab2sheets-token.json"
@@ -45,7 +45,7 @@ Review every `WOULD RENAME` line. The command does not change Drive unless you
 add `--apply`:
 
 ```sh
-ynab2sheets-rename-receipts \
+ynab2sheets rename \
   --ledger "/path/to/Ledger.xlsx" \
   --credentials "/path/to/google-oauth-client.json" \
   --token "/path/outside/repository/ynab2sheets-token.json" \
@@ -53,3 +53,15 @@ ynab2sheets-rename-receipts \
 ```
 
 Run tests with `python -m pytest` and lint with `ruff check .`.
+
+## Commands
+
+All operations use the single `ynab2sheets` entry point:
+
+```text
+ynab2sheets rename ...  Preview or apply receipt filename changes.
+ynab2sheets sync        Reserved for the future YNAB-to-Sheets sync.
+```
+
+`sync` is intentionally registered but not implemented. Its data mapping and
+update rules will be designed before it can change YNAB or Google Sheets data.

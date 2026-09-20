@@ -13,7 +13,7 @@ dependencies = [
 ]
 
 [project.scripts]
-ynab2sheets-rename-receipts = "ynab2sheets.rename_receipts:main"
+ynab2sheets = "ynab2sheets.cli:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
