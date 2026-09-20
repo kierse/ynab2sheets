@@ -24,7 +24,9 @@ YYYY-MM-DD — Payee — 123.45 — memo.pdf
 
 1. Create a Google Cloud OAuth **Desktop app** client, enable the Google Drive
    API, and download its client JSON somewhere outside this repository.
-2. Create and activate a virtual environment, then install the project:
+2. Create a virtual environment and install the project. Activation is
+   convenient while developing, but is not required every time you run the
+   command:
 
    ```sh
    python3 -m venv .venv
@@ -38,7 +40,9 @@ YYYY-MM-DD — Payee — 123.45 — memo.pdf
    ynab2sheets rename \
      --ledger "/path/to/Ledger.xlsx" \
      --credentials "/path/to/google-oauth-client.json" \
-     --token "/path/outside/repository/ynab2sheets-token.json"
+     --token "/path/outside/repository/ynab2sheets-token.json" \
+     --year 2026 \
+     --sheet Ledger
    ```
 
 Review every `WOULD RENAME` line. The command does not change Drive unless you
@@ -49,10 +53,24 @@ ynab2sheets rename \
   --ledger "/path/to/Ledger.xlsx" \
   --credentials "/path/to/google-oauth-client.json" \
   --token "/path/outside/repository/ynab2sheets-token.json" \
+  --year 2026 \
+  --sheet Ledger \
   --apply
 ```
 
-Run tests with `python -m pytest` and lint with `ruff check .`.
+If the virtual environment is not activated, run the command directly:
+
+```sh
+./.venv/bin/ynab2sheets --help
+```
+
+Install the development tools before running tests or linting:
+
+```sh
+python -m pip install pytest ruff
+python -m pytest
+ruff check .
+```
 
 ## Commands
 
