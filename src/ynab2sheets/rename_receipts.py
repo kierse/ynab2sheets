@@ -189,7 +189,7 @@ def read_google_sheet(
             includeGridData=True,
             fields=(
                 "sheets(data(startRow,startColumn,"
-                "rowData(values(formattedValue,effectiveValue,hyperlink)))"
+                "rowData(values(formattedValue,effectiveValue,hyperlink))))"
             ),
         )
         .execute()

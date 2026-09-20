@@ -201,14 +201,22 @@ def test_read_google_sheet_reads_values_and_receipt_hyperlinks() -> None:
             }
 
     class FakeSpreadsheets:
+        def __init__(self) -> None:
+            self.request_arguments: dict[str, object] = {}
+
         def get(self, **_: object) -> FakeRequest:
+            self.request_arguments = _
             return FakeRequest()
 
     class FakeService:
-        def spreadsheets(self) -> FakeSpreadsheets:
-            return FakeSpreadsheets()
+        def __init__(self) -> None:
+            self.sheets = FakeSpreadsheets()
 
-    rows = read_google_sheet(FakeService(), "spreadsheet-id", "Ledger")
+        def spreadsheets(self) -> FakeSpreadsheets:
+            return self.sheets
+
+    service = FakeService()
+    rows = read_google_sheet(service, "spreadsheet-id", "Ledger")
 
     assert rows == [
         {
@@ -226,6 +234,10 @@ def test_read_google_sheet_reads_values_and_receipt_hyperlinks() -> None:
             "K": "https://drive.google.com/file/d/file-id/view",
         }
     ]
+    assert service.sheets.request_arguments["fields"] == (
+        "sheets(data(startRow,startColumn,"
+        "rowData(values(formattedValue,effectiveValue,hyperlink))))"
+    )
 
 
 def test_make_receipt_stem_cleans_filename_parts() -> None:
