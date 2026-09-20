@@ -5,8 +5,8 @@ or Google credentials belong in this repository.
 
 ## Rename 2026 receipt files
 
-`ynab2sheets rename` reads receipt links from the `Ledger` sheet of an
-XLSX workbook and renames the linked Google Drive files. It changes only Drive
+`ynab2sheets rename` reads receipt links directly from the `Ledger` tab in a
+Google Sheet and renames the linked Google Drive files. It changes only Drive
 filenames; a Drive file's ID and existing share links remain the same.
 
 It uses the current ledger columns: `A` date, `C` payee, `H` amount, `J`
@@ -23,7 +23,8 @@ YYYY-MM-DD — Payee — 123.45 — memo.pdf
 ### Setup
 
 1. Create a Google Cloud OAuth **Desktop app** client, enable the Google Drive
-   API, and download its client JSON somewhere outside this repository.
+   and Google Sheets APIs, and download its client JSON somewhere outside this
+   repository.
 2. Create a virtual environment and install the project. Activation is
    convenient while developing, but is not required every time you run the
    command:
@@ -38,7 +39,7 @@ YYYY-MM-DD — Payee — 123.45 — memo.pdf
 
    ```sh
    ynab2sheets rename \
-     --ledger "/path/to/Ledger.xlsx" \
+     --spreadsheet-id "your-google-spreadsheet-id" \
      --credentials "/path/to/google-oauth-client.json" \
      --token "/path/outside/repository/ynab2sheets-token.json" \
      --year 2026 \
@@ -50,13 +51,16 @@ add `--apply`:
 
 ```sh
 ynab2sheets rename \
-  --ledger "/path/to/Ledger.xlsx" \
+  --spreadsheet-id "your-google-spreadsheet-id" \
   --credentials "/path/to/google-oauth-client.json" \
   --token "/path/outside/repository/ynab2sheets-token.json" \
   --year 2026 \
   --sheet Ledger \
   --apply
 ```
+
+An XLSX export remains available as a fallback via `--ledger "/path/to/Ledger.xlsx"`.
+Use either `--spreadsheet-id` or `--ledger`, not both.
 
 If the virtual environment is not activated, run the command directly:
 

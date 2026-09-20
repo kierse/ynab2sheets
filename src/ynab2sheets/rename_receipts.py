@@ -20,6 +20,8 @@ if TYPE_CHECKING:
     from googleapiclient.discovery import Resource
 
 DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
+SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets.readonly"
+GOOGLE_SCOPES = [DRIVE_SCOPE, SHEETS_SCOPE]
 DRIVE_FILE_ID_PATTERN = re.compile(r"/d/([A-Za-z0-9_-]+)")
 INVALID_FILENAME_CHARACTERS = re.compile(r'[\\/:*?"<>|]+')
 WHITESPACE = re.compile(r"\s+")
@@ -173,6 +175,68 @@ def ledger_rows_for_year(rows: Iterable[dict[str, str]], year: int) -> list[Ledg
     return selected
 
 
+def read_google_sheet(
+    service: Resource, spreadsheet_id: str, sheet_name: str
+) -> list[dict[str, str]]:
+    """Read columns A:K from a Google Sheets ledger without changing it."""
+    response = (
+        service.spreadsheets()
+        .get(
+            spreadsheetId=spreadsheet_id,
+            ranges=[f"'{sheet_name}'!A:K"],
+            includeGridData=True,
+            fields=(
+                "sheets(data(startRow,startColumn,"
+                "rowData(values(formattedValue,effectiveValue,hyperlink)))"
+            ),
+        )
+        .execute()
+    )
+    sheets = response.get("sheets", [])
+    if not sheets:
+        raise ValueError(f"Spreadsheet has no sheet named {sheet_name!r}.")
+
+    rows: list[dict[str, str]] = []
+    for grid_data in sheets[0].get("data", []):
+        start_row = grid_data.get("startRow", 0)
+        start_column = grid_data.get("startColumn", 0)
+        for index, row_data in enumerate(grid_data.get("rowData", [])):
+            values = row_data.get("values", [])
+            if not values:
+                continue
+            row = {"_row_number": str(start_row + index + 1)}
+            for column_index, cell in enumerate(values, start=start_column):
+                column = _column_name(column_index)
+                row[column] = _google_cell_value(cell)
+            rows.append(row)
+    return rows
+
+
+def _column_name(index: int) -> str:
+    """Convert a zero-based column index into an A1 column name."""
+    name = ""
+    while True:
+        index, remainder = divmod(index, 26)
+        name = chr(ord("A") + remainder) + name
+        if index == 0:
+            return name
+        index -= 1
+
+
+def _google_cell_value(cell: dict[str, Any]) -> str:
+    """Extract a useful string value, preferring a cell's hyperlink."""
+    if cell.get("hyperlink"):
+        return cell["hyperlink"]
+    effective_value = cell.get("effectiveValue", {})
+    if "stringValue" in effective_value:
+        return effective_value["stringValue"]
+    if "numberValue" in effective_value:
+        return str(effective_value["numberValue"])
+    if "boolValue" in effective_value:
+        return str(effective_value["boolValue"])
+    return cell.get("formattedValue", "")
+
+
 def create_rename_plans(rows: Iterable[LedgerRow]) -> list[RenamePlan]:
     """Group duplicate receipt links and make one unambiguous name per Drive file."""
     grouped: dict[str, list[LedgerRow]] = defaultdict(list)
@@ -205,8 +269,10 @@ def create_rename_plans(rows: Iterable[LedgerRow]) -> list[RenamePlan]:
     return sorted(plans, key=lambda plan: (plan.proposed_stem, plan.drive_file_id))
 
 
-def get_drive_service(credentials_path: Path, token_path: Path) -> Resource:
-    """Authorize a local installed application to read and rename Drive files."""
+def get_google_services(
+    credentials_path: Path, token_path: Path
+) -> tuple[Resource, Resource]:
+    """Authorize a local app to use Google Drive and Google Sheets."""
     try:
         from google.auth.transport.requests import Request
         from google.oauth2.credentials import Credentials
@@ -219,17 +285,22 @@ def get_drive_service(credentials_path: Path, token_path: Path) -> Resource:
 
     credentials: Any | None = None
     if token_path.exists():
-        credentials = Credentials.from_authorized_user_file(token_path, [DRIVE_SCOPE])
+        credentials = Credentials.from_authorized_user_file(token_path, GOOGLE_SCOPES)
+    if credentials and not credentials.has_scopes(GOOGLE_SCOPES):
+        credentials = None
     if credentials and credentials.expired and credentials.refresh_token:
         credentials.refresh(Request())
     if not credentials or not credentials.valid:
         flow = InstalledAppFlow.from_client_secrets_file(
-            credentials_path, [DRIVE_SCOPE]
+            credentials_path, GOOGLE_SCOPES
         )
         credentials = flow.run_local_server(port=0)
     token_path.parent.mkdir(parents=True, exist_ok=True)
     token_path.write_text(credentials.to_json(), encoding="utf-8")
-    return build("drive", "v3", credentials=credentials)
+    return (
+        build("drive", "v3", credentials=credentials),
+        build("sheets", "v4", credentials=credentials),
+    )
 
 
 def rename_receipts(service: Resource, plans: Iterable[RenamePlan], apply: bool) -> int:
@@ -260,8 +331,12 @@ def rename_receipts(service: Resource, plans: Iterable[RenamePlan], apply: bool)
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     """Register the ``rename`` command's arguments with the main CLI."""
-    parser.add_argument(
-        "--ledger", type=Path, required=True, help="Path to the XLSX ledger."
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument(
+        "--ledger", type=Path, help="Path to an XLSX ledger (legacy input)."
+    )
+    source.add_argument(
+        "--spreadsheet-id", help="ID of the Google Sheets ledger."
     )
     parser.add_argument(
         "--credentials", type=Path, required=True, help="OAuth client JSON."
@@ -282,11 +357,19 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 def run(args: argparse.Namespace) -> int:
     """Run the receipt renaming operation with already-parsed CLI arguments."""
-    rows = ledger_rows_for_year(read_xlsx_sheet(args.ledger, args.sheet), args.year)
+    drive_service, sheets_service = get_google_services(
+        args.credentials, args.token
+    )
+    if args.spreadsheet_id:
+        source_rows = read_google_sheet(
+            sheets_service, args.spreadsheet_id, args.sheet
+        )
+    else:
+        source_rows = read_xlsx_sheet(args.ledger, args.sheet)
+    rows = ledger_rows_for_year(source_rows, args.year)
     plans = create_rename_plans(rows)
     print(f"Found {len(plans)} receipt file(s) linked from {args.year} Ledger rows.")
-    service = get_drive_service(args.credentials, args.token)
-    changed = rename_receipts(service, plans, args.apply)
+    changed = rename_receipts(drive_service, plans, args.apply)
     verb = "Renamed" if args.apply else "Would rename"
     print(f"{verb} {changed} file(s).")
     return 0

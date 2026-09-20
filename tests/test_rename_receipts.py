@@ -9,6 +9,7 @@ from ynab2sheets.rename_receipts import (
     create_rename_plans,
     make_receipt_stem,
     parse_drive_file_id,
+    read_google_sheet,
 )
 
 
@@ -46,8 +47,8 @@ def test_add_arguments_defaults_apply_to_false() -> None:
 
     args = parser.parse_args(
         [
-            "--ledger",
-            "ledger.xlsx",
+            "--spreadsheet-id",
+            "spreadsheet-id",
             "--credentials",
             "client.json",
             "--token",
@@ -59,7 +60,7 @@ def test_add_arguments_defaults_apply_to_false() -> None:
         ]
     )
 
-    assert args.ledger.name == "ledger.xlsx"
+    assert args.spreadsheet_id == "spreadsheet-id"
     assert args.credentials.name == "client.json"
     assert args.token.name == "token.json"
     assert args.apply is False
@@ -67,7 +68,7 @@ def test_add_arguments_defaults_apply_to_false() -> None:
 
 @pytest.mark.parametrize(
     "missing_option",
-    ["--ledger", "--credentials", "--token", "--year", "--sheet"],
+    ["--credentials", "--token", "--year", "--sheet"],
 )
 def test_add_arguments_requires_every_required_option(missing_option: str) -> None:
     parser = argparse.ArgumentParser()
@@ -90,12 +91,132 @@ def test_add_arguments_requires_every_required_option(missing_option: str) -> No
         parser.parse_args(arguments)
 
 
+def test_add_arguments_requires_one_ledger_source() -> None:
+    parser = argparse.ArgumentParser()
+    add_arguments(parser)
+
+    with pytest.raises(SystemExit):
+        parser.parse_args(
+            [
+                "--credentials",
+                "client.json",
+                "--token",
+                "token.json",
+                "--year",
+                "2026",
+                "--sheet",
+                "Ledger",
+            ]
+        )
+
+
+def test_add_arguments_rejects_both_ledger_sources() -> None:
+    parser = argparse.ArgumentParser()
+    add_arguments(parser)
+
+    with pytest.raises(SystemExit):
+        parser.parse_args(
+            [
+                "--ledger",
+                "ledger.xlsx",
+                "--spreadsheet-id",
+                "spreadsheet-id",
+                "--credentials",
+                "client.json",
+                "--token",
+                "token.json",
+                "--year",
+                "2026",
+                "--sheet",
+                "Ledger",
+            ]
+        )
+
+
 def test_parse_drive_file_id() -> None:
     assert (
         parse_drive_file_id("https://drive.google.com/file/d/abc_123-XYZ/view")
         == "abc_123-XYZ"
     )
     assert parse_drive_file_id("https://example.test/no-file") is None
+
+
+def test_read_google_sheet_reads_values_and_receipt_hyperlinks() -> None:
+    class FakeRequest:
+        def execute(self) -> dict[str, object]:
+            return {
+                "sheets": [
+                    {
+                        "data": [
+                            {
+                                "startRow": 2,
+                                "startColumn": 0,
+                                "rowData": [
+                                    {
+                                        "values": [
+                                            {
+                                                "effectiveValue": {
+                                                    "numberValue": 46276
+                                                }
+                                            },
+                                            {},
+                                            {
+                                                "effectiveValue": {
+                                                    "stringValue": "Vendor"
+                                                }
+                                            },
+                                            {},
+                                            {},
+                                            {},
+                                            {},
+                                            {
+                                                "effectiveValue": {
+                                                    "numberValue": -12.5
+                                                }
+                                            },
+                                            {},
+                                            {},
+                                            {
+                                                "hyperlink": (
+                                                    "https://drive.google.com/file/"
+                                                    "d/file-id/view"
+                                                )
+                                            },
+                                        ]
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                ]
+            }
+
+    class FakeSpreadsheets:
+        def get(self, **_: object) -> FakeRequest:
+            return FakeRequest()
+
+    class FakeService:
+        def spreadsheets(self) -> FakeSpreadsheets:
+            return FakeSpreadsheets()
+
+    rows = read_google_sheet(FakeService(), "spreadsheet-id", "Ledger")
+
+    assert rows == [
+        {
+            "_row_number": "3",
+            "A": "46276",
+            "B": "",
+            "C": "Vendor",
+            "D": "",
+            "E": "",
+            "F": "",
+            "G": "",
+            "H": "-12.5",
+            "I": "",
+            "J": "",
+            "K": "https://drive.google.com/file/d/file-id/view",
+        }
+    ]
 
 
 def test_make_receipt_stem_cleans_filename_parts() -> None:
