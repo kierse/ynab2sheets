@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import argparse
 import re
-import sys
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -27,9 +26,6 @@ WHITESPACE = re.compile(r"\s+")
 SPREADSHEET_NAMESPACE = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 RELATIONSHIPS_NAMESPACE = (
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-)
-PACKAGE_RELATIONSHIPS_NAMESPACE = (
-    "http://schemas.openxmlformats.org/package/2006/relationships"
 )
 NAMESPACES = {"main": SPREADSHEET_NAMESPACE}
 
@@ -142,7 +138,8 @@ def _find_sheet_path(workbook: ZipFile, sheet_name: str) -> str:
 def _cell_value(cell: ET.Element, shared_strings: list[str]) -> str:
     cell_type = cell.attrib.get("t")
     if cell_type == "inlineStr":
-        return "".join(text.text or "" for text in cell.findall(".//main:t", NAMESPACES))
+        texts = cell.findall(".//main:t", NAMESPACES)
+        return "".join(text.text or "" for text in texts)
     value = cell.find("main:v", NAMESPACES)
     if value is None or value.text is None:
         return ""
@@ -190,7 +187,8 @@ def create_rename_plans(rows: Iterable[LedgerRow]) -> list[RenamePlan]:
         if len(dates) != 1 or len(payees) != 1:
             numbers = ", ".join(str(row.row_number) for row in linked_rows)
             raise ValueError(
-                f"Drive file {file_id} is linked by incompatible Ledger rows: {numbers}."
+                "Drive file "
+                f"{file_id} is linked by incompatible Ledger rows: {numbers}."
             )
         total_amount = sum(row.amount for row in linked_rows)
         memo = next((row.memo for row in linked_rows if row.memo.strip()), "receipt")
@@ -225,7 +223,9 @@ def get_drive_service(credentials_path: Path, token_path: Path) -> Resource:
     if credentials and credentials.expired and credentials.refresh_token:
         credentials.refresh(Request())
     if not credentials or not credentials.valid:
-        flow = InstalledAppFlow.from_client_secrets_file(credentials_path, [DRIVE_SCOPE])
+        flow = InstalledAppFlow.from_client_secrets_file(
+            credentials_path, [DRIVE_SCOPE]
+        )
         credentials = flow.run_local_server(port=0)
     token_path.parent.mkdir(parents=True, exist_ok=True)
     token_path.write_text(credentials.to_json(), encoding="utf-8")
@@ -258,19 +258,30 @@ def rename_receipts(service: Resource, plans: Iterable[RenamePlan], apply: bool)
     return changes
 
 
-def parse_args(arguments: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--ledger", type=Path, required=True, help="Path to the XLSX ledger.")
-    parser.add_argument("--credentials", type=Path, required=True, help="OAuth client JSON.")
-    parser.add_argument("--token", type=Path, required=True, help="Local OAuth token path.")
-    parser.add_argument("--year", type=int, default=2026, help="Ledger year to process.")
-    parser.add_argument("--sheet", default="Ledger", help="Worksheet name (default: Ledger).")
-    parser.add_argument("--apply", action="store_true", help="Actually rename Drive files.")
-    return parser.parse_args(arguments)
+def add_arguments(parser: argparse.ArgumentParser) -> None:
+    """Register the ``rename`` command's arguments with the main CLI."""
+    parser.add_argument(
+        "--ledger", type=Path, required=True, help="Path to the XLSX ledger."
+    )
+    parser.add_argument(
+        "--credentials", type=Path, required=True, help="OAuth client JSON."
+    )
+    parser.add_argument(
+        "--token", type=Path, required=True, help="Local OAuth token path."
+    )
+    parser.add_argument(
+        "--year", type=int, required=True, help="Ledger year to process."
+    )
+    parser.add_argument(
+        "--sheet", type=str, required=True, help="Worksheet name."
+    )
+    parser.add_argument(
+        "--apply", action="store_true", help="Actually rename Drive files."
+    )
 
 
-def main(arguments: list[str] | None = None) -> None:
-    args = parse_args(arguments)
+def run(args: argparse.Namespace) -> int:
+    """Run the receipt renaming operation with already-parsed CLI arguments."""
     rows = ledger_rows_for_year(read_xlsx_sheet(args.ledger, args.sheet), args.year)
     plans = create_rename_plans(rows)
     print(f"Found {len(plans)} receipt file(s) linked from {args.year} Ledger rows.")
@@ -278,7 +289,4 @@ def main(arguments: list[str] | None = None) -> None:
     changed = rename_receipts(service, plans, args.apply)
     verb = "Renamed" if args.apply else "Would rename"
     print(f"{verb} {changed} file(s).")
-
-
-if __name__ == "__main__":
-    main()
+    return 0
