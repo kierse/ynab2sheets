@@ -1,6 +1,5 @@
 import argparse
 from datetime import date
-from typing import Any, Callable
 
 import pytest
 
@@ -68,6 +67,8 @@ def test_add_arguments_defaults_apply_to_false() -> None:
             "2026",
             "--sheet",
             "Ledger",
+            "--receipts-folder-id",
+            "receipts-folder-id",
         ]
     )
 
@@ -79,7 +80,7 @@ def test_add_arguments_defaults_apply_to_false() -> None:
 
 @pytest.mark.parametrize(
     "missing_option",
-    ["--credentials", "--token", "--year", "--sheet"],
+    ["--credentials", "--token", "--year", "--sheet", "--receipts-folder-id"],
 )
 def test_add_arguments_requires_every_required_option(missing_option: str) -> None:
     parser = argparse.ArgumentParser()
@@ -90,6 +91,7 @@ def test_add_arguments_requires_every_required_option(missing_option: str) -> No
         "--token": "token.json",
         "--year": "2026",
         "--sheet": "Ledger",
+        "--receipts-folder-id": "receipts-folder-id",
     }
     arguments = [
         item
@@ -117,6 +119,8 @@ def test_add_arguments_requires_one_ledger_source() -> None:
                 "2026",
                 "--sheet",
                 "Ledger",
+                "--receipts-folder-id",
+                "receipts-folder-id",
             ]
         )
 
@@ -140,6 +144,8 @@ def test_add_arguments_rejects_both_ledger_sources() -> None:
                 "2026",
                 "--sheet",
                 "Ledger",
+                "--receipts-folder-id",
+                "receipts-folder-id",
             ]
         )
 
@@ -228,43 +234,6 @@ def test_list_files_in_folder_tree_recursively_reads_file_metadata() -> None:
 
     assert files == {"receipt-a": "a.pdf", "receipt-b": "b.jpg"}
     assert len(service.file_resource.queries) == 2
-
-
-def test_rename_receipts_continues_after_a_failed_file() -> None:
-    class FakeRequest:
-        def __init__(self, file_id: str) -> None:
-            self.file_id = file_id
-
-        def execute(self) -> dict[str, str]:
-            if self.file_id == "missing":
-                raise TimeoutError("network timeout")
-            return {"name": "2026-01-01 unit 01 hydro.pdf"}
-
-    class FakeFiles:
-        def get(self, *, fileId: str, fields: str) -> FakeRequest:
-            return FakeRequest(fileId)
-
-    class FakeService:
-        def files(self) -> FakeFiles:
-            return FakeFiles()
-
-    plans = [
-        RenamePlan("missing", (3,), "2026-01-01 — Hydro — 10.00", -10),
-        RenamePlan("available", (4,), "2026-01-02 — Hydro — 20.00", -20),
-    ]
-
-    def execute_once(operation: Callable[[], Any], _: str) -> Any:
-        return operation()
-
-    result = rename_receipts(
-        FakeService(),
-        plans,
-        apply=False,
-        request_executor=execute_once,
-    )
-
-    assert result.changed == 1
-    assert result.failed == 1
 
 
 def test_rename_receipts_uses_folder_metadata_without_file_get_requests() -> None:

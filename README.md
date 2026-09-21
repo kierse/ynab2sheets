@@ -65,10 +65,10 @@ ynab2sheets rename \
 An XLSX export remains available as a fallback via `--ledger "/path/to/Ledger.xlsx"`.
 Use either `--spreadsheet-id` or `--ledger`, not both.
 
-For a faster and safer rename run, provide `--receipts-folder-id` for the
-selected year's parent receipt folder. The command lists that folder and all
-subfolders once, uses the returned filename metadata instead of one Drive read
-per receipt, and reports linked receipts that are outside the configured folder.
+`--receipts-folder-id` is required and must identify the selected year's parent
+receipt folder. The command lists that folder and all subfolders once, uses the
+returned filename metadata instead of one Drive read per receipt, and reports
+linked receipts that are outside the configured folder.
 
 If the virtual environment is not activated, run the command directly:
 

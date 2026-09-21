@@ -437,8 +437,8 @@ def rename_receipts(
     service: Resource,
     plans: Iterable[RenamePlan],
     apply: bool,
+    existing_filenames: Mapping[str, str],
     request_executor: RequestExecutor = execute_with_retry,
-    existing_filenames: Mapping[str, str] | None = None,
 ) -> RenameResult:
     """Print planned renames; apply them only when explicitly requested."""
     plans = list(plans)
@@ -446,34 +446,14 @@ def rename_receipts(
     failures = 0
     for position, plan in enumerate(plans, start=1):
         row_numbers = ", ".join(str(number) for number in plan.row_numbers)
-        if existing_filenames is not None:
-            old_name = existing_filenames.get(plan.drive_file_id)
-            if old_name is None:
-                failures += 1
-                print(
-                    f"FAILED {position}/{len(plans)} rows {row_numbers}: "
-                    "receipt is outside the configured folder"
-                )
-                continue
-        else:
-            description = f"Reading receipt for Ledger rows {row_numbers}"
-            try:
-                file_data = request_executor(
-                    lambda: (
-                        service.files()
-                        .get(fileId=plan.drive_file_id, fields="id,name,mimeType")
-                        .execute()
-                    ),
-                    description,
-                )
-                old_name = file_data["name"]
-            except Exception as error:
-                failures += 1
-                print(
-                    f"FAILED {position}/{len(plans)} rows {row_numbers}: "
-                    f"could not read receipt ({type(error).__name__}: {error})"
-                )
-                continue
+        old_name = existing_filenames.get(plan.drive_file_id)
+        if old_name is None:
+            failures += 1
+            print(
+                f"FAILED {position}/{len(plans)} rows {row_numbers}: "
+                "receipt is outside the configured folder"
+            )
+            continue
 
         new_name = make_renamed_filename(plan.proposed_prefix, old_name)
         if old_name == new_name:
@@ -530,6 +510,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--receipts-folder-id",
+        required=True,
         help="Drive folder ID containing this year's receipts and subfolders.",
     )
     parser.add_argument(
@@ -559,16 +540,14 @@ def run(args: argparse.Namespace) -> int:
         len(plans),
     )
     print(f"Found {len(plans)} receipt file(s) linked from {args.year} Ledger rows.")
-    existing_filenames = None
-    if args.receipts_folder_id:
-        LOGGER.info("Listing receipt files under the configured Drive folder.")
-        existing_filenames = list_files_in_folder_tree(
-            drive_service, args.receipts_folder_id
-        )
-        LOGGER.info(
-            "Found %d files in the configured Drive folder.",
-            len(existing_filenames),
-        )
+    LOGGER.info("Listing receipt files under the configured Drive folder.")
+    existing_filenames = list_files_in_folder_tree(
+        drive_service, args.receipts_folder_id
+    )
+    LOGGER.info(
+        "Found %d files in the configured Drive folder.",
+        len(existing_filenames),
+    )
     result = rename_receipts(
         drive_service,
         plans,
