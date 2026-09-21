@@ -1,18 +1,22 @@
 import argparse
 from datetime import date
+from typing import Any, Callable
 
 import pytest
 
 from ynab2sheets.rename_receipts import (
     LedgerRow,
+    RenamePlan,
     add_arguments,
     create_rename_plans,
     description_from_existing_filename,
+    execute_with_retry,
     get_google_services,
     make_receipt_prefix,
     make_renamed_filename,
     parse_drive_file_id,
     read_google_sheet,
+    rename_receipts,
 )
 
 
@@ -150,6 +154,66 @@ def test_get_google_services_explains_an_invalid_token_file(tmp_path: Path) -> N
 
     with pytest.raises(RuntimeError, match="not valid JSON"):
         get_google_services(tmp_path / "client.json", token_path)
+
+
+def test_execute_with_retry_retries_a_timeout() -> None:
+    attempts = 0
+    delays: list[float] = []
+
+    def operation() -> str:
+        nonlocal attempts
+        attempts += 1
+        if attempts < 3:
+            raise TimeoutError("temporary network problem")
+        return "completed"
+
+    result = execute_with_retry(
+        operation,
+        "test request",
+        sleep=delays.append,
+        jitter=lambda: 0,
+    )
+
+    assert result == "completed"
+    assert attempts == 3
+    assert delays == [1, 2]
+
+
+def test_rename_receipts_continues_after_a_failed_file() -> None:
+    class FakeRequest:
+        def __init__(self, file_id: str) -> None:
+            self.file_id = file_id
+
+        def execute(self) -> dict[str, str]:
+            if self.file_id == "missing":
+                raise TimeoutError("network timeout")
+            return {"name": "2026-01-01 unit 01 hydro.pdf"}
+
+    class FakeFiles:
+        def get(self, *, fileId: str, fields: str) -> FakeRequest:
+            return FakeRequest(fileId)
+
+    class FakeService:
+        def files(self) -> FakeFiles:
+            return FakeFiles()
+
+    plans = [
+        RenamePlan("missing", (3,), "2026-01-01 — Hydro — 10.00", -10),
+        RenamePlan("available", (4,), "2026-01-02 — Hydro — 20.00", -20),
+    ]
+
+    def execute_once(operation: Callable[[], Any], _: str) -> Any:
+        return operation()
+
+    result = rename_receipts(
+        FakeService(),
+        plans,
+        apply=False,
+        request_executor=execute_once,
+    )
+
+    assert result.changed == 1
+    assert result.failed == 1
 
 
 def test_read_google_sheet_reads_values_and_receipt_hyperlinks() -> None:

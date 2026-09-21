@@ -7,12 +7,15 @@ from __future__ import annotations
 
 import argparse
 import logging
+import random
 import re
+import socket
+import time
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Iterable
+from typing import TYPE_CHECKING, Any, Callable, Iterable
 from urllib.parse import urlparse
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
@@ -23,6 +26,8 @@ if TYPE_CHECKING:
 DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
 SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets.readonly"
 GOOGLE_SCOPES = [DRIVE_SCOPE, SHEETS_SCOPE]
+MAX_DRIVE_REQUEST_ATTEMPTS = 4
+MAX_RETRY_DELAY_SECONDS = 8
 DRIVE_FILE_ID_PATTERN = re.compile(r"/d/([A-Za-z0-9_-]+)")
 INVALID_FILENAME_CHARACTERS = re.compile(r'[\\/:*?"<>|]+')
 WHITESPACE = re.compile(r"\s+")
@@ -39,6 +44,7 @@ RELATIONSHIPS_NAMESPACE = (
 )
 NAMESPACES = {"main": SPREADSHEET_NAMESPACE}
 LOGGER = logging.getLogger(__name__)
+RequestExecutor = Callable[[Callable[[], Any], str], Any]
 
 
 @dataclass(frozen=True)
@@ -61,6 +67,14 @@ class RenamePlan:
     row_numbers: tuple[int, ...]
     proposed_prefix: str
     amount: float
+
+
+@dataclass(frozen=True)
+class RenameResult:
+    """The outcome of a receipt rename run."""
+
+    changed: int
+    failed: int
 
 
 def parse_drive_file_id(link: str) -> str | None:
@@ -315,7 +329,9 @@ def get_google_services(
                 "Delete that token file and rerun the command to authorize again."
             ) from error
     if credentials and not credentials.has_scopes(GOOGLE_SCOPES):
-        LOGGER.info("Saved authorization lacks required scopes; reauthorization needed.")
+        LOGGER.info(
+            "Saved authorization lacks required scopes; reauthorization needed."
+        )
         credentials = None
     if credentials and credentials.expired and credentials.refresh_token:
         LOGGER.info("Refreshing expired Google authorization.")
@@ -335,29 +351,114 @@ def get_google_services(
     )
 
 
-def rename_receipts(service: Resource, plans: Iterable[RenamePlan], apply: bool) -> int:
+def is_transient_drive_error(error: Exception) -> bool:
+    """Return whether a Drive request error is appropriate to retry."""
+    if isinstance(error, (TimeoutError, socket.timeout, ConnectionError)):
+        return True
+
+    response = getattr(error, "resp", None)
+    status = getattr(response, "status", None)
+    if status in {408, 429, 500, 502, 503, 504}:
+        return True
+    if status != 403:
+        return False
+
+    content = getattr(error, "content", b"")
+    if isinstance(content, str):
+        content = content.encode()
+    return b"rateLimitExceeded" in content or b"userRateLimitExceeded" in content
+
+
+def execute_with_retry(
+    operation: Callable[[], Any],
+    description: str,
+    *,
+    sleep: Callable[[float], None] = time.sleep,
+    jitter: Callable[[], float] = random.random,
+) -> Any:
+    """Execute a transient Drive request with bounded exponential backoff."""
+    for attempt in range(MAX_DRIVE_REQUEST_ATTEMPTS):
+        try:
+            return operation()
+        except Exception as error:
+            is_last_attempt = attempt == MAX_DRIVE_REQUEST_ATTEMPTS - 1
+            if is_last_attempt or not is_transient_drive_error(error):
+                raise
+
+            delay = min(2**attempt + jitter(), MAX_RETRY_DELAY_SECONDS)
+            LOGGER.warning(
+                "%s failed (%s). Retrying in %.1f seconds (%d/%d).",
+                description,
+                type(error).__name__,
+                delay,
+                attempt + 1,
+                MAX_DRIVE_REQUEST_ATTEMPTS - 1,
+            )
+            sleep(delay)
+    raise AssertionError("Retry loop ended unexpectedly.")
+
+
+def rename_receipts(
+    service: Resource,
+    plans: Iterable[RenamePlan],
+    apply: bool,
+    request_executor: RequestExecutor = execute_with_retry,
+) -> RenameResult:
     """Print planned renames; apply them only when explicitly requested."""
+    plans = list(plans)
     changes = 0
-    for plan in plans:
-        file_data = (
-            service.files()
-            .get(fileId=plan.drive_file_id, fields="id,name,mimeType")
-            .execute()
-        )
+    failures = 0
+    for position, plan in enumerate(plans, start=1):
+        row_numbers = ", ".join(str(number) for number in plan.row_numbers)
+        description = f"Reading receipt for Ledger rows {row_numbers}"
+        try:
+            file_data = request_executor(
+                lambda: (
+                    service.files()
+                    .get(fileId=plan.drive_file_id, fields="id,name,mimeType")
+                    .execute()
+                ),
+                description,
+            )
+        except Exception as error:
+            failures += 1
+            print(
+                f"FAILED {position}/{len(plans)} rows {row_numbers}: "
+                f"could not read receipt ({type(error).__name__}: {error})"
+            )
+            continue
+
         old_name = file_data["name"]
         new_name = make_renamed_filename(plan.proposed_prefix, old_name)
-        row_numbers = ", ".join(str(number) for number in plan.row_numbers)
         if old_name == new_name:
-            print(f"UNCHANGED rows {row_numbers}: {old_name}")
+            print(f"UNCHANGED {position}/{len(plans)} rows {row_numbers}: {old_name}")
             continue
         action = "RENAME" if apply else "WOULD RENAME"
-        print(f"{action} rows {row_numbers}: {old_name} -> {new_name}")
+        print(
+            f"{action} {position}/{len(plans)} rows {row_numbers}: "
+            f"{old_name} -> {new_name}"
+        )
         if apply:
-            service.files().update(
-                fileId=plan.drive_file_id, body={"name": new_name}, fields="id,name"
-            ).execute()
+            try:
+                request_executor(
+                    lambda: service.files()
+                    .update(
+                        fileId=plan.drive_file_id,
+                        body={"name": new_name},
+                        fields="id,name",
+                    )
+                    .execute(),
+                    f"Renaming receipt for Ledger rows {row_numbers}",
+                )
+            except Exception as error:
+                failures += 1
+                print(
+                    f"FAILED {position}/{len(plans)} rows {row_numbers}: "
+                    f"could not rename receipt ({type(error).__name__}: {error})"
+                )
+                continue
         changes += 1
-    return changes
+    return RenameResult(changed=changes, failed=failures)
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -402,9 +503,16 @@ def run(args: argparse.Namespace) -> int:
         source_rows = read_xlsx_sheet(args.ledger, args.sheet)
     rows = ledger_rows_for_year(source_rows, args.year)
     plans = create_rename_plans(rows)
-    LOGGER.info("Found %d linked ledger rows and %d unique receipt files.", len(rows), len(plans))
+    LOGGER.info(
+        "Found %d linked ledger rows and %d unique receipt files.",
+        len(rows),
+        len(plans),
+    )
     print(f"Found {len(plans)} receipt file(s) linked from {args.year} Ledger rows.")
-    changed = rename_receipts(drive_service, plans, args.apply)
+    result = rename_receipts(drive_service, plans, args.apply)
     verb = "Renamed" if args.apply else "Would rename"
-    print(f"{verb} {changed} file(s).")
+    print(f"{verb} {result.changed} file(s).")
+    if result.failed:
+        print(f"{result.failed} file(s) failed; rerun the same command to resume.")
+        return 1
     return 0
