@@ -1,0 +1,3 @@
+TODO
+====
+- use a YNAB tab to indicate that an approved transaction should NOT be synced to the sheet
