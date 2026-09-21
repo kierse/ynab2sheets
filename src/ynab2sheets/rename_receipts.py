@@ -121,16 +121,15 @@ def make_receipt_prefix(transaction_date: date, payee: str, amount: float) -> st
 
 def description_from_existing_filename(filename: str) -> str:
     """Keep the existing human description while removing an old generated prefix."""
-    stem = Path(filename).stem
-    stem = GENERATED_PREFIX_PATTERN.sub("", stem)
-    stem = LEADING_DATE_PATTERN.sub("", stem)
-    return clean_filename_part(stem, "receipt")
+    description = GENERATED_PREFIX_PATTERN.sub("", filename)
+    description = LEADING_DATE_PATTERN.sub("", description)
+    return clean_filename_part(description, "receipt")
 
 
 def make_renamed_filename(prefix: str, existing_filename: str) -> str:
     """Combine a new machine-managed prefix with the existing description."""
     description = description_from_existing_filename(existing_filename)
-    return f"{prefix} — {description}{Path(existing_filename).suffix}"
+    return f"{prefix} — {description}"
 
 
 def excel_serial_to_date(value: str) -> date:

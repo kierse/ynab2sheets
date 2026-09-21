@@ -429,7 +429,27 @@ def test_make_renamed_filename_keeps_existing_human_description() -> None:
 def test_description_from_existing_filename_removes_prior_generated_prefix() -> None:
     assert description_from_existing_filename(
         "2026-09-01 — Toronto Hydro — 91.35 — unit 01 hydro.pdf"
-    ) == "unit 01 hydro"
+    ) == "unit 01 hydro.pdf"
+
+
+def test_make_renamed_filename_handles_an_extensionless_decimal_amount() -> None:
+    filename = make_renamed_filename(
+        "2026-06-30 — Home Depot — 900.79",
+        "2026-06-30 — Home Depot — 900.79 — airconditioning for unit 04",
+    )
+
+    assert filename == (
+        "2026-06-30 — Home Depot — 900.79 — airconditioning for unit 04"
+    )
+
+
+def test_make_renamed_filename_preserves_an_arbitrary_extension() -> None:
+    filename = make_renamed_filename(
+        "2026-01-02 — Vendor — 12.50",
+        "2026-01-01 receipt description.xyz",
+    )
+
+    assert filename == "2026-01-02 — Vendor — 12.50 — receipt description.xyz"
 
 
 def test_create_rename_plans_sums_rows_with_same_receipt() -> None:
