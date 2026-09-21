@@ -44,7 +44,8 @@ YYYY-MM-DD — Payee — 123.45 — existing description.pdf
      --credentials "/path/to/google-oauth-client.json" \
      --token "/path/outside/repository/ynab2sheets-token.json" \
      --year 2026 \
-     --sheet Ledger
+     --sheet Ledger \
+     --receipts-folder-id "your-2026-receipts-folder-id"
    ```
 
 Review every `WOULD RENAME` line. The command does not change Drive unless you
@@ -57,11 +58,17 @@ ynab2sheets rename \
   --token "/path/outside/repository/ynab2sheets-token.json" \
   --year 2026 \
   --sheet Ledger \
+  --receipts-folder-id "your-2026-receipts-folder-id" \
   --apply
 ```
 
 An XLSX export remains available as a fallback via `--ledger "/path/to/Ledger.xlsx"`.
 Use either `--spreadsheet-id` or `--ledger`, not both.
+
+For a faster and safer rename run, provide `--receipts-folder-id` for the
+selected year's parent receipt folder. The command lists that folder and all
+subfolders once, uses the returned filename metadata instead of one Drive read
+per receipt, and reports linked receipts that are outside the configured folder.
 
 If the virtual environment is not activated, run the command directly:
 

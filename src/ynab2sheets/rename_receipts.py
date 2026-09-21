@@ -11,11 +11,11 @@ import random
 import re
 import socket
 import time
-from collections import defaultdict
+from collections import defaultdict, deque
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Iterable
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping
 from urllib.parse import urlparse
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
@@ -28,6 +28,7 @@ SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets.readonly"
 GOOGLE_SCOPES = [DRIVE_SCOPE, SHEETS_SCOPE]
 MAX_DRIVE_REQUEST_ATTEMPTS = 4
 MAX_RETRY_DELAY_SECONDS = 8
+FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
 DRIVE_FILE_ID_PATTERN = re.compile(r"/d/([A-Za-z0-9_-]+)")
 INVALID_FILENAME_CHARACTERS = re.compile(r'[\\/:*?"<>|]+')
 WHITESPACE = re.compile(r"\s+")
@@ -398,11 +399,46 @@ def execute_with_retry(
     raise AssertionError("Retry loop ended unexpectedly.")
 
 
+def list_files_in_folder_tree(service: Resource, folder_id: str) -> dict[str, str]:
+    """Return file IDs and names from a Drive folder and all descendant folders."""
+    pending_folders = deque([folder_id])
+    files: dict[str, str] = {}
+
+    while pending_folders:
+        current_folder_id = pending_folders.popleft()
+        page_token: str | None = None
+        while True:
+            response = execute_with_retry(
+                lambda: service.files()
+                .list(
+                    q=f"'{current_folder_id}' in parents and trashed = false",
+                    fields="nextPageToken,files(id,name,mimeType)",
+                    pageSize=1000,
+                    pageToken=page_token,
+                    supportsAllDrives=True,
+                    includeItemsFromAllDrives=True,
+                )
+                .execute(),
+                f"Listing contents of Drive folder {current_folder_id}",
+            )
+            for item in response.get("files", []):
+                if item["mimeType"] == FOLDER_MIME_TYPE:
+                    pending_folders.append(item["id"])
+                else:
+                    files[item["id"]] = item["name"]
+            page_token = response.get("nextPageToken")
+            if page_token is None:
+                break
+
+    return files
+
+
 def rename_receipts(
     service: Resource,
     plans: Iterable[RenamePlan],
     apply: bool,
     request_executor: RequestExecutor = execute_with_retry,
+    existing_filenames: Mapping[str, str] | None = None,
 ) -> RenameResult:
     """Print planned renames; apply them only when explicitly requested."""
     plans = list(plans)
@@ -410,25 +446,35 @@ def rename_receipts(
     failures = 0
     for position, plan in enumerate(plans, start=1):
         row_numbers = ", ".join(str(number) for number in plan.row_numbers)
-        description = f"Reading receipt for Ledger rows {row_numbers}"
-        try:
-            file_data = request_executor(
-                lambda: (
-                    service.files()
-                    .get(fileId=plan.drive_file_id, fields="id,name,mimeType")
-                    .execute()
-                ),
-                description,
-            )
-        except Exception as error:
-            failures += 1
-            print(
-                f"FAILED {position}/{len(plans)} rows {row_numbers}: "
-                f"could not read receipt ({type(error).__name__}: {error})"
-            )
-            continue
+        if existing_filenames is not None:
+            old_name = existing_filenames.get(plan.drive_file_id)
+            if old_name is None:
+                failures += 1
+                print(
+                    f"FAILED {position}/{len(plans)} rows {row_numbers}: "
+                    "receipt is outside the configured folder"
+                )
+                continue
+        else:
+            description = f"Reading receipt for Ledger rows {row_numbers}"
+            try:
+                file_data = request_executor(
+                    lambda: (
+                        service.files()
+                        .get(fileId=plan.drive_file_id, fields="id,name,mimeType")
+                        .execute()
+                    ),
+                    description,
+                )
+                old_name = file_data["name"]
+            except Exception as error:
+                failures += 1
+                print(
+                    f"FAILED {position}/{len(plans)} rows {row_numbers}: "
+                    f"could not read receipt ({type(error).__name__}: {error})"
+                )
+                continue
 
-        old_name = file_data["name"]
         new_name = make_renamed_filename(plan.proposed_prefix, old_name)
         if old_name == new_name:
             print(f"UNCHANGED {position}/{len(plans)} rows {row_numbers}: {old_name}")
@@ -483,6 +529,10 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--sheet", type=str, required=True, help="Worksheet name."
     )
     parser.add_argument(
+        "--receipts-folder-id",
+        help="Drive folder ID containing this year's receipts and subfolders.",
+    )
+    parser.add_argument(
         "--apply", action="store_true", help="Actually rename Drive files."
     )
 
@@ -509,7 +559,22 @@ def run(args: argparse.Namespace) -> int:
         len(plans),
     )
     print(f"Found {len(plans)} receipt file(s) linked from {args.year} Ledger rows.")
-    result = rename_receipts(drive_service, plans, args.apply)
+    existing_filenames = None
+    if args.receipts_folder_id:
+        LOGGER.info("Listing receipt files under the configured Drive folder.")
+        existing_filenames = list_files_in_folder_tree(
+            drive_service, args.receipts_folder_id
+        )
+        LOGGER.info(
+            "Found %d files in the configured Drive folder.",
+            len(existing_filenames),
+        )
+    result = rename_receipts(
+        drive_service,
+        plans,
+        args.apply,
+        existing_filenames=existing_filenames,
+    )
     verb = "Renamed" if args.apply else "Would rename"
     print(f"{verb} {result.changed} file(s).")
     if result.failed:

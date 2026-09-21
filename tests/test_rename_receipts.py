@@ -12,6 +12,7 @@ from ynab2sheets.rename_receipts import (
     description_from_existing_filename,
     execute_with_retry,
     get_google_services,
+    list_files_in_folder_tree,
     make_receipt_prefix,
     make_renamed_filename,
     parse_drive_file_id,
@@ -36,6 +37,8 @@ def test_add_arguments_parses_all_options() -> None:
             "2025",
             "--sheet",
             "Audit",
+            "--receipts-folder-id",
+            "receipts-folder-id",
             "--apply",
         ]
     )
@@ -45,6 +48,7 @@ def test_add_arguments_parses_all_options() -> None:
     assert args.token.name == "token.json"
     assert args.year == 2025
     assert args.sheet == "Audit"
+    assert args.receipts_folder_id == "receipts-folder-id"
     assert args.apply is True
 
 
@@ -179,6 +183,53 @@ def test_execute_with_retry_retries_a_timeout() -> None:
     assert delays == [1, 2]
 
 
+def test_list_files_in_folder_tree_recursively_reads_file_metadata() -> None:
+    class FakeRequest:
+        def __init__(self, response: dict[str, object]) -> None:
+            self.response = response
+
+        def execute(self) -> dict[str, object]:
+            return self.response
+
+    class FakeFiles:
+        def __init__(self) -> None:
+            self.queries: list[str] = []
+
+        def list(self, **arguments: object) -> FakeRequest:
+            query = str(arguments["q"])
+            self.queries.append(query)
+            if "'year-folder'" in query:
+                return FakeRequest(
+                    {
+                        "files": [
+                            {"id": "receipt-a", "name": "a.pdf", "mimeType": "pdf"},
+                            {
+                                "id": "month-folder",
+                                "name": "September",
+                                "mimeType": "application/vnd.google-apps.folder",
+                            },
+                        ]
+                    }
+                )
+            return FakeRequest(
+                {"files": [{"id": "receipt-b", "name": "b.jpg", "mimeType": "jpg"}]}
+            )
+
+    class FakeService:
+        def __init__(self) -> None:
+            self.file_resource = FakeFiles()
+
+        def files(self) -> FakeFiles:
+            return self.file_resource
+
+    service = FakeService()
+
+    files = list_files_in_folder_tree(service, "year-folder")
+
+    assert files == {"receipt-a": "a.pdf", "receipt-b": "b.jpg"}
+    assert len(service.file_resource.queries) == 2
+
+
 def test_rename_receipts_continues_after_a_failed_file() -> None:
     class FakeRequest:
         def __init__(self, file_id: str) -> None:
@@ -210,6 +261,27 @@ def test_rename_receipts_continues_after_a_failed_file() -> None:
         plans,
         apply=False,
         request_executor=execute_once,
+    )
+
+    assert result.changed == 1
+    assert result.failed == 1
+
+
+def test_rename_receipts_uses_folder_metadata_without_file_get_requests() -> None:
+    class FakeService:
+        def files(self) -> None:
+            raise AssertionError("Folder metadata should avoid a files.get request.")
+
+    plans = [
+        RenamePlan("inside", (3,), "2026-01-01 — Hydro — 10.00", -10),
+        RenamePlan("outside", (4,), "2026-01-02 — Hydro — 20.00", -20),
+    ]
+
+    result = rename_receipts(
+        FakeService(),
+        plans,
+        apply=False,
+        existing_filenames={"inside": "2026-01-01 unit 01 hydro.pdf"},
     )
 
     assert result.changed == 1
