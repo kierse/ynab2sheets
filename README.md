@@ -88,6 +88,9 @@ exponential backoff. If an individual file still fails, the command continues
 with the remaining files, reports the failure, and exits unsuccessfully. Rerun
 the same command to resume; files renamed by an earlier attempt are unchanged.
 
+When applying renames, Drive metadata updates are submitted in batches of up to
+100 files, reducing network connection overhead.
+
 If the token path exists but contains an empty or malformed file, the command
 will tell you to delete that token file and rerun it. The browser authorization
 flow will create a replacement token.

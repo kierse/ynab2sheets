@@ -28,6 +28,7 @@ SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets.readonly"
 GOOGLE_SCOPES = [DRIVE_SCOPE, SHEETS_SCOPE]
 MAX_DRIVE_REQUEST_ATTEMPTS = 4
 MAX_RETRY_DELAY_SECONDS = 8
+MAX_DRIVE_BATCH_REQUESTS = 100
 FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
 DRIVE_FILE_ID_PATTERN = re.compile(r"/d/([A-Za-z0-9_-]+)")
 INVALID_FILENAME_CHARACTERS = re.compile(r'[\\/:*?"<>|]+')
@@ -76,6 +77,17 @@ class RenameResult:
 
     changed: int
     failed: int
+
+
+@dataclass(frozen=True)
+class RenameUpdate:
+    """One Drive file metadata update prepared for a batch request."""
+
+    position: int
+    total: int
+    plan: RenamePlan
+    row_numbers: str
+    new_name: str
 
 
 def parse_drive_file_id(link: str) -> str | None:
@@ -433,6 +445,91 @@ def list_files_in_folder_tree(service: Resource, folder_id: str) -> dict[str, st
     return files
 
 
+def _batches(items: list[RenameUpdate]) -> Iterable[list[RenameUpdate]]:
+    """Yield Drive's maximum supported batch size."""
+    for start in range(0, len(items), MAX_DRIVE_BATCH_REQUESTS):
+        yield items[start : start + MAX_DRIVE_BATCH_REQUESTS]
+
+
+def apply_rename_batches(
+    service: Resource,
+    updates: list[RenameUpdate],
+    request_executor: RequestExecutor,
+) -> RenameResult:
+    """Apply rename metadata updates in Drive batches and report file failures."""
+    changed = 0
+    failures = 0
+
+    for batch_number, update_batch in enumerate(_batches(updates), start=1):
+        outcomes: dict[str, Exception | None] = {}
+
+        def callback(
+            request_id: str, response: Any, exception: Exception | None
+        ) -> None:
+            del response
+            outcomes[request_id] = exception
+
+        batch = service.new_batch_http_request(callback=callback)
+        request_ids: dict[str, RenameUpdate] = {}
+        for index, update in enumerate(update_batch):
+            request_id = str(index)
+            request_ids[request_id] = update
+            batch.add(
+                service.files().update(
+                    fileId=update.plan.drive_file_id,
+                    body={"name": update.new_name},
+                    fields="id,name",
+                ),
+                request_id=request_id,
+            )
+
+        try:
+            request_executor(
+                batch.execute,
+                f"Submitting Drive rename batch {batch_number}",
+            )
+        except Exception as error:
+            for update in update_batch:
+                failures += 1
+                print(
+                    f"FAILED {update.position}/{update.total} rows "
+                    f"{update.row_numbers}: could not submit rename batch "
+                    f"({type(error).__name__}: {error})"
+                )
+            continue
+
+        for request_id, update in request_ids.items():
+            error = outcomes.get(request_id)
+            if request_id not in outcomes:
+                error = RuntimeError("Drive batch returned no result for this file")
+            if error is None:
+                changed += 1
+                continue
+            if is_transient_drive_error(error):
+                try:
+                    request_executor(
+                        lambda: service.files()
+                        .update(
+                            fileId=update.plan.drive_file_id,
+                            body={"name": update.new_name},
+                            fields="id,name",
+                        )
+                        .execute(),
+                        f"Renaming receipt for Ledger rows {update.row_numbers}",
+                    )
+                    changed += 1
+                    continue
+                except Exception as retry_error:
+                    error = retry_error
+            failures += 1
+            print(
+                f"FAILED {update.position}/{update.total} rows {update.row_numbers}: "
+                f"could not rename receipt ({type(error).__name__}: {error})"
+            )
+
+    return RenameResult(changed=changed, failed=failures)
+
+
 def rename_receipts(
     service: Resource,
     plans: Iterable[RenamePlan],
@@ -444,6 +541,7 @@ def rename_receipts(
     plans = list(plans)
     changes = 0
     failures = 0
+    pending_updates: list[RenameUpdate] = []
     for position, plan in enumerate(plans, start=1):
         row_numbers = ", ".join(str(number) for number in plan.row_numbers)
         old_name = existing_filenames.get(plan.drive_file_id)
@@ -465,25 +563,20 @@ def rename_receipts(
             f"{old_name} -> {new_name}"
         )
         if apply:
-            try:
-                request_executor(
-                    lambda: service.files()
-                    .update(
-                        fileId=plan.drive_file_id,
-                        body={"name": new_name},
-                        fields="id,name",
-                    )
-                    .execute(),
-                    f"Renaming receipt for Ledger rows {row_numbers}",
-                )
-            except Exception as error:
-                failures += 1
-                print(
-                    f"FAILED {position}/{len(plans)} rows {row_numbers}: "
-                    f"could not rename receipt ({type(error).__name__}: {error})"
-                )
-                continue
-        changes += 1
+            pending_updates.append(
+                RenameUpdate(position, len(plans), plan, row_numbers, new_name)
+            )
+        else:
+            changes += 1
+
+    if apply and pending_updates:
+        batch_result = apply_rename_batches(
+            service,
+            pending_updates,
+            request_executor,
+        )
+        changes += batch_result.changed
+        failures += batch_result.failed
     return RenameResult(changed=changes, failed=failures)
 
 

@@ -6,7 +6,9 @@ import pytest
 from ynab2sheets.rename_receipts import (
     LedgerRow,
     RenamePlan,
+    RenameUpdate,
     add_arguments,
+    apply_rename_batches,
     create_rename_plans,
     description_from_existing_filename,
     execute_with_retry,
@@ -255,6 +257,67 @@ def test_rename_receipts_uses_folder_metadata_without_file_get_requests() -> Non
 
     assert result.changed == 1
     assert result.failed == 1
+
+
+def test_apply_rename_batches_groups_updates_in_sets_of_one_hundred() -> None:
+    class FakeUpdateRequest:
+        def __init__(self, file_id: str) -> None:
+            self.file_id = file_id
+
+    class FakeFiles:
+        def update(
+            self,
+            *,
+            fileId: str,
+            body: dict[str, str],
+            fields: str,
+        ) -> FakeUpdateRequest:
+            assert body["name"]
+            assert fields == "id,name"
+            return FakeUpdateRequest(fileId)
+
+    class FakeBatch:
+        def __init__(self, callback: object) -> None:
+            self.callback = callback
+            self.requests: list[tuple[str, FakeUpdateRequest]] = []
+
+        def add(self, request: FakeUpdateRequest, request_id: str) -> None:
+            self.requests.append((request_id, request))
+
+        def execute(self) -> None:
+            for request_id, request in self.requests:
+                self.callback(request_id, {"id": request.file_id}, None)
+
+    class FakeService:
+        def __init__(self) -> None:
+            self.file_resource = FakeFiles()
+            self.batches: list[FakeBatch] = []
+
+        def files(self) -> FakeFiles:
+            return self.file_resource
+
+        def new_batch_http_request(self, callback: object) -> FakeBatch:
+            batch = FakeBatch(callback)
+            self.batches.append(batch)
+            return batch
+
+    updates = [
+        RenameUpdate(
+            position=index + 1,
+            total=101,
+            plan=RenamePlan(str(index), (index + 3,), "prefix", -1),
+            row_numbers=str(index + 3),
+            new_name=f"receipt-{index}.pdf",
+        )
+        for index in range(101)
+    ]
+    service = FakeService()
+
+    result = apply_rename_batches(service, updates, execute_with_retry)
+
+    assert result.changed == 101
+    assert result.failed == 0
+    assert [len(batch.requests) for batch in service.batches] == [100, 1]
 
 
 def test_read_google_sheet_reads_values_and_receipt_hyperlinks() -> None:
