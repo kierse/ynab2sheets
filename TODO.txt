@@ -1,3 +1,14 @@
 TODO
 ====
 - use a YNAB tab to indicate that an approved transaction should NOT be synced to the sheet
+
+- Receipt inbox workflow:
+  - Upload new receipts to a dedicated Drive inbox folder.
+  - During sync, match inbox receipts to YNAB transactions using amount, normalized
+    payee/filename text, and a configurable date window around the YNAB date.
+  - Present ambiguous matches for review; never link, rename, or move them automatically.
+  - For confirmed matches, rename using the YNAB date, payee, and amount; retain the
+    human filename description; move the file to its year folder; and link it to the
+    final ledger row.
+  - Store the YNAB transaction ID with the ledger row and receipt metadata so later
+    syncs retain the association after files are renamed or moved.
