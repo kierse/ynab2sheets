@@ -14,10 +14,11 @@ comments/memo, and `K` Drive receipt link. One linked file used by multiple
 same-date/same-payee rows is renamed once, using their summed amount. This
 makes existing split receipts safe to process.
 
-New names use this format:
+New names preserve the existing human-entered filename description and update
+only the leading date, payee, and amount:
 
 ```text
-YYYY-MM-DD — Payee — 123.45 — memo.pdf
+YYYY-MM-DD — Payee — 123.45 — existing description.pdf
 ```
 
 ### Setup

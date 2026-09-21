@@ -26,6 +26,13 @@ GOOGLE_SCOPES = [DRIVE_SCOPE, SHEETS_SCOPE]
 DRIVE_FILE_ID_PATTERN = re.compile(r"/d/([A-Za-z0-9_-]+)")
 INVALID_FILENAME_CHARACTERS = re.compile(r'[\\/:*?"<>|]+')
 WHITESPACE = re.compile(r"\s+")
+LEADING_DATE_PATTERN = re.compile(
+    r"^\d{4}-\d{2}-\d{2}(?:\s*[—–-]\s*|\s+)",
+)
+GENERATED_PREFIX_PATTERN = re.compile(
+    r"^\d{4}-\d{2}-\d{2}\s*[—–-]\s*.+?\s*[—–-]\s*"
+    r"\d+(?:\.\d{2})?\s*[—–-]\s*",
+)
 SPREADSHEET_NAMESPACE = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 RELATIONSHIPS_NAMESPACE = (
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -52,7 +59,7 @@ class RenamePlan:
 
     drive_file_id: str
     row_numbers: tuple[int, ...]
-    proposed_stem: str
+    proposed_prefix: str
     amount: float
 
 
@@ -74,18 +81,29 @@ def format_amount(amount: float) -> str:
     return f"{abs(amount):,.2f}".replace(",", "")
 
 
-def make_receipt_stem(
-    transaction_date: date, payee: str, amount: float, memo: str
-) -> str:
-    """Return the standardized stem, without a filename extension."""
+def make_receipt_prefix(transaction_date: date, payee: str, amount: float) -> str:
+    """Return the machine-managed portion of a receipt filename."""
     return " — ".join(
         (
             transaction_date.isoformat(),
             clean_filename_part(payee, "Unknown payee"),
             format_amount(amount),
-            clean_filename_part(memo, "receipt"),
         )
     )
+
+
+def description_from_existing_filename(filename: str) -> str:
+    """Keep the existing human description while removing an old generated prefix."""
+    stem = Path(filename).stem
+    stem = GENERATED_PREFIX_PATTERN.sub("", stem)
+    stem = LEADING_DATE_PATTERN.sub("", stem)
+    return clean_filename_part(stem, "receipt")
+
+
+def make_renamed_filename(prefix: str, existing_filename: str) -> str:
+    """Combine a new machine-managed prefix with the existing description."""
+    description = description_from_existing_filename(existing_filename)
+    return f"{prefix} — {description}{Path(existing_filename).suffix}"
 
 
 def excel_serial_to_date(value: str) -> date:
@@ -257,18 +275,17 @@ def create_rename_plans(rows: Iterable[LedgerRow]) -> list[RenamePlan]:
                 f"{file_id} is linked by incompatible Ledger rows: {numbers}."
             )
         total_amount = sum(row.amount for row in linked_rows)
-        memo = next((row.memo for row in linked_rows if row.memo.strip()), "receipt")
         plans.append(
             RenamePlan(
                 drive_file_id=file_id,
                 row_numbers=tuple(row.row_number for row in linked_rows),
-                proposed_stem=make_receipt_stem(
-                    first.transaction_date, first.payee, total_amount, memo
+                proposed_prefix=make_receipt_prefix(
+                    first.transaction_date, first.payee, total_amount
                 ),
                 amount=total_amount,
             )
         )
-    return sorted(plans, key=lambda plan: (plan.proposed_stem, plan.drive_file_id))
+    return sorted(plans, key=lambda plan: (plan.proposed_prefix, plan.drive_file_id))
 
 
 def get_google_services(
@@ -328,8 +345,7 @@ def rename_receipts(service: Resource, plans: Iterable[RenamePlan], apply: bool)
             .execute()
         )
         old_name = file_data["name"]
-        suffix = Path(old_name).suffix
-        new_name = plan.proposed_stem + suffix
+        new_name = make_renamed_filename(plan.proposed_prefix, old_name)
         row_numbers = ", ".join(str(number) for number in plan.row_numbers)
         if old_name == new_name:
             print(f"UNCHANGED rows {row_numbers}: {old_name}")

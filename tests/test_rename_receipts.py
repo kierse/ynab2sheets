@@ -7,8 +7,10 @@ from ynab2sheets.rename_receipts import (
     LedgerRow,
     add_arguments,
     create_rename_plans,
+    description_from_existing_filename,
     get_google_services,
-    make_receipt_stem,
+    make_receipt_prefix,
+    make_renamed_filename,
     parse_drive_file_id,
     read_google_sheet,
 )
@@ -240,11 +242,26 @@ def test_read_google_sheet_reads_values_and_receipt_hyperlinks() -> None:
     )
 
 
-def test_make_receipt_stem_cleans_filename_parts() -> None:
+def test_make_receipt_prefix_cleans_filename_parts() -> None:
     assert (
-        make_receipt_stem(date(2026, 1, 2), "A/B Co.", -12.5, "Filter: 20x20")
-        == "2026-01-02 — A B Co — 12.50 — Filter 20x20"
+        make_receipt_prefix(date(2026, 1, 2), "A/B Co.", -12.5)
+        == "2026-01-02 — A B Co — 12.50"
     )
+
+
+def test_make_renamed_filename_keeps_existing_human_description() -> None:
+    filename = make_renamed_filename(
+        "2026-09-02 — Toronto Hydro — 91.35",
+        "2026-09-01 unit 01 hydro.pdf",
+    )
+
+    assert filename == "2026-09-02 — Toronto Hydro — 91.35 — unit 01 hydro.pdf"
+
+
+def test_description_from_existing_filename_removes_prior_generated_prefix() -> None:
+    assert description_from_existing_filename(
+        "2026-09-01 — Toronto Hydro — 91.35 — unit 01 hydro.pdf"
+    ) == "unit 01 hydro"
 
 
 def test_create_rename_plans_sums_rows_with_same_receipt() -> None:
@@ -257,9 +274,7 @@ def test_create_rename_plans_sums_rows_with_same_receipt() -> None:
 
     assert len(plans) == 1
     assert plans[0].row_numbers == (3, 4)
-    assert plans[0].proposed_stem == (
-        "2026-02-03 — Exterminator — 100.00 — Pest control"
-    )
+    assert plans[0].proposed_prefix == "2026-02-03 — Exterminator — 100.00"
 
 
 def test_create_rename_plans_rejects_ambiguous_duplicate_link() -> None:
