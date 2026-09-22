@@ -110,7 +110,7 @@ def format_amount(amount: float) -> str:
 
 def make_receipt_prefix(transaction_date: date, payee: str, amount: float) -> str:
     """Return the machine-managed portion of a receipt filename."""
-    return " — ".join(
+    return " - ".join(
         (
             transaction_date.isoformat(),
             clean_filename_part(payee, "Unknown payee"),
@@ -129,7 +129,7 @@ def description_from_existing_filename(filename: str) -> str:
 def make_renamed_filename(prefix: str, existing_filename: str) -> str:
     """Combine a new machine-managed prefix with the existing description."""
     description = description_from_existing_filename(existing_filename)
-    return f"{prefix} — {description}"
+    return f"{prefix} - {description}"
 
 
 def excel_serial_to_date(value: str) -> date:

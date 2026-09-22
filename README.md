@@ -18,7 +18,7 @@ New names preserve the existing human-entered filename description and update
 only the leading date, payee, and amount:
 
 ```text
-YYYY-MM-DD — Payee — 123.45 — existing description.pdf
+YYYY-MM-DD - Payee - 123.45 - existing description.pdf
 ```
 
 ### Setup

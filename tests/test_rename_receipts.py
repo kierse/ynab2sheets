@@ -244,8 +244,8 @@ def test_rename_receipts_uses_folder_metadata_without_file_get_requests() -> Non
             raise AssertionError("Folder metadata should avoid a files.get request.")
 
     plans = [
-        RenamePlan("inside", (3,), "2026-01-01 — Hydro — 10.00", -10),
-        RenamePlan("outside", (4,), "2026-01-02 — Hydro — 20.00", -20),
+        RenamePlan("inside", (3,), "2026-01-01 - Hydro - 10.00", -10),
+        RenamePlan("outside", (4,), "2026-01-02 - Hydro - 20.00", -20),
     ]
 
     result = rename_receipts(
@@ -413,17 +413,17 @@ def test_read_google_sheet_reads_values_and_receipt_hyperlinks() -> None:
 def test_make_receipt_prefix_cleans_filename_parts() -> None:
     assert (
         make_receipt_prefix(date(2026, 1, 2), "A/B Co.", -12.5)
-        == "2026-01-02 — A B Co — 12.50"
+        == "2026-01-02 - A B Co - 12.50"
     )
 
 
 def test_make_renamed_filename_keeps_existing_human_description() -> None:
     filename = make_renamed_filename(
-        "2026-09-02 — Toronto Hydro — 91.35",
+        "2026-09-02 - Toronto Hydro - 91.35",
         "2026-09-01 unit 01 hydro.pdf",
     )
 
-    assert filename == "2026-09-02 — Toronto Hydro — 91.35 — unit 01 hydro.pdf"
+    assert filename == "2026-09-02 - Toronto Hydro - 91.35 - unit 01 hydro.pdf"
 
 
 def test_description_from_existing_filename_removes_prior_generated_prefix() -> None:
@@ -432,24 +432,30 @@ def test_description_from_existing_filename_removes_prior_generated_prefix() -> 
     ) == "unit 01 hydro.pdf"
 
 
+def test_description_from_existing_filename_removes_plain_hyphen_prefix() -> None:
+    assert description_from_existing_filename(
+        "2026-09-01 - Toronto Hydro - 91.35 - unit 01 hydro.pdf"
+    ) == "unit 01 hydro.pdf"
+
+
 def test_make_renamed_filename_handles_an_extensionless_decimal_amount() -> None:
     filename = make_renamed_filename(
-        "2026-06-30 — Home Depot — 900.79",
-        "2026-06-30 — Home Depot — 900.79 — airconditioning for unit 04",
+        "2026-06-30 - Home Depot - 900.79",
+        "2026-06-30 - Home Depot - 900.79 - airconditioning for unit 04",
     )
 
     assert filename == (
-        "2026-06-30 — Home Depot — 900.79 — airconditioning for unit 04"
+        "2026-06-30 - Home Depot - 900.79 - airconditioning for unit 04"
     )
 
 
 def test_make_renamed_filename_preserves_an_arbitrary_extension() -> None:
     filename = make_renamed_filename(
-        "2026-01-02 — Vendor — 12.50",
+        "2026-01-02 - Vendor - 12.50",
         "2026-01-01 receipt description.xyz",
     )
 
-    assert filename == "2026-01-02 — Vendor — 12.50 — receipt description.xyz"
+    assert filename == "2026-01-02 - Vendor - 12.50 - receipt description.xyz"
 
 
 def test_create_rename_plans_sums_rows_with_same_receipt() -> None:
@@ -462,7 +468,7 @@ def test_create_rename_plans_sums_rows_with_same_receipt() -> None:
 
     assert len(plans) == 1
     assert plans[0].row_numbers == (3, 4)
-    assert plans[0].proposed_prefix == "2026-02-03 — Exterminator — 100.00"
+    assert plans[0].proposed_prefix == "2026-02-03 - Exterminator - 100.00"
 
 
 def test_create_rename_plans_rejects_ambiguous_duplicate_link() -> None:
