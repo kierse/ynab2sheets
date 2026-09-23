@@ -28,7 +28,7 @@ def test_add_arguments_parses_all_options() -> None:
 
     args = parser.parse_args(
         [
-            "--ledger",
+            "--file",
             "ledger.xlsx",
             "--year",
             "2025",
@@ -36,7 +36,7 @@ def test_add_arguments_parses_all_options() -> None:
         ]
     )
 
-    assert args.ledger.name == "ledger.xlsx"
+    assert args.file.name == "ledger.xlsx"
     assert args.year == 2025
     assert args.apply is True
 
@@ -52,7 +52,7 @@ def test_add_arguments_defaults_apply_to_false() -> None:
         ]
     )
 
-    assert args.ledger is None
+    assert args.file is None
     assert args.apply is False
 
 
@@ -64,7 +64,7 @@ def test_add_arguments_requires_every_required_option(missing_option: str) -> No
     parser = argparse.ArgumentParser()
     add_arguments(parser)
     options = {
-        "--ledger": "ledger.xlsx",
+        "--file": "ledger.xlsx",
         "--year": "2026",
     }
     arguments = [
@@ -84,7 +84,7 @@ def test_add_arguments_allows_a_configured_ledger_source() -> None:
 
     args = parser.parse_args(["--year", "2026"])
 
-    assert args.ledger is None
+    assert args.file is None
     assert not hasattr(args, "spreadsheet_id")
 
 

@@ -590,7 +590,7 @@ def rename_receipts(
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     """Register the ``rename`` command's arguments with the main CLI."""
     parser.add_argument(
-        "--ledger", type=Path, help="Path to an XLSX ledger (legacy input)."
+        "--file", type=Path, help="Path to an XLSX workbook (legacy input)."
     )
     parser.add_argument(
         "--year", type=int, required=True, help="Ledger year to process."
@@ -613,14 +613,14 @@ def run(args: argparse.Namespace) -> int:
     drive_service, sheets_service = get_google_services(
         settings.credentials_path, settings.token_path
     )
-    if args.ledger is None:
+    if args.file is None:
         LOGGER.info("Reading ledger rows from Google Sheets tab %s.", settings.ledger_sheet)
         source_rows = read_google_sheet(
             sheets_service, settings.spreadsheet_id, settings.ledger_sheet
         )
     else:
         LOGGER.info("Reading ledger rows from XLSX tab %s.", settings.ledger_sheet)
-        source_rows = read_xlsx_sheet(args.ledger, settings.ledger_sheet)
+        source_rows = read_xlsx_sheet(args.file, settings.ledger_sheet)
     rows = ledger_rows_for_year(source_rows, args.year)
     plans = create_rename_plans(rows)
     LOGGER.info(

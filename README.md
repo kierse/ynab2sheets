@@ -61,7 +61,7 @@ add `--apply`:
 ynab2sheets rename --year 2026 --apply
 ```
 
-An XLSX export remains available as a fallback via `--ledger "/path/to/Ledger.xlsx"`.
+An XLSX export remains available as a fallback via `--file "/path/to/Ledger.xlsx"`.
 
 The selected year's configured receipt folder must identify its parent receipt
 folder. The command lists it and all subfolders once, uses the returned
