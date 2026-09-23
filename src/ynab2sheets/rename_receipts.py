@@ -85,7 +85,7 @@ class RenameUpdate:
 
     position: int
     total: int
-    plan: RenamePlan
+    file_id: str
     row_numbers: str
     new_name: str
 
@@ -475,7 +475,7 @@ def apply_rename_batches(
             request_ids[request_id] = update
             batch.add(
                 service.files().update(
-                    fileId=update.plan.drive_file_id,
+                    fileId=update.file_id,
                     body={"name": update.new_name},
                     fields="id,name",
                 ),
@@ -509,7 +509,7 @@ def apply_rename_batches(
                     request_executor(
                         lambda: service.files()
                         .update(
-                            fileId=update.plan.drive_file_id,
+                            fileId=update.file_id,
                             body={"name": update.new_name},
                             fields="id,name",
                         )
@@ -563,7 +563,13 @@ def rename_receipts(
         )
         if apply:
             pending_updates.append(
-                RenameUpdate(position, len(plans), plan, row_numbers, new_name)
+                RenameUpdate(
+                    position,
+                    len(plans),
+                    plan.drive_file_id,
+                    row_numbers,
+                    new_name,
+                )
             )
         else:
             changes += 1

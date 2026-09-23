@@ -305,7 +305,7 @@ def test_apply_rename_batches_groups_updates_in_sets_of_one_hundred() -> None:
         RenameUpdate(
             position=index + 1,
             total=101,
-            plan=RenamePlan(str(index), (index + 3,), "prefix", -1),
+            file_id=str(index),
             row_numbers=str(index + 3),
             new_name=f"receipt-{index}.pdf",
         )
