@@ -1,0 +1,141 @@
+"""Upload locally stored receipts to a Google Drive intake folder."""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+from typing import Any, Callable
+
+from ynab2sheets.intake import (
+    IntakeAborted,
+    IntakeItem,
+    IntakePlan,
+    InputReader,
+    ServiceFactory,
+    Writer,
+    collect_intake_plans,
+    list_intake_files,
+    validate_intake_plans,
+)
+from ynab2sheets.rename_receipts import get_google_services
+
+FileLister = Callable[[Any, str], list[IntakeItem]]
+Uploader = Callable[[Any, IntakePlan, str], None]
+TrashMover = Callable[[Path], None]
+
+
+def upload_receipt_file(service: Any, plan: IntakePlan, folder_id: str) -> None:
+    """Upload one locally stored receipt with its confirmed filename."""
+    if plan.item.local_path is None:
+        raise ValueError("An upload plan must include a local file path.")
+    try:
+        from googleapiclient.http import MediaFileUpload
+    except ImportError as error:
+        raise RuntimeError(
+            "Google API dependencies are missing. Run `python -m pip install -e .`."
+        ) from error
+    media = MediaFileUpload(str(plan.item.local_path), resumable=True)
+    service.files().create(
+        body={"name": plan.new_name, "parents": [folder_id]},
+        media_body=media,
+        fields="id,name",
+    ).execute()
+
+
+def move_to_trash(path: Path) -> None:
+    """Move a local source file to the operating system's Trash."""
+    try:
+        from send2trash import send2trash
+    except ImportError as error:
+        raise RuntimeError(
+            "The send2trash dependency is missing. Run `python -m pip install -e .`."
+        ) from error
+    send2trash(str(path))
+
+
+def add_arguments(parser: argparse.ArgumentParser) -> None:
+    """Register the ``upload`` command's arguments with the main CLI."""
+    parser.add_argument(
+        "--intake-folder-id", required=True, help="Drive folder ID for receipt intake."
+    )
+    parser.add_argument(
+        "--credentials", type=Path, required=True, help="OAuth client JSON."
+    )
+    parser.add_argument(
+        "--token", type=Path, required=True, help="Local OAuth token path."
+    )
+    parser.add_argument(
+        "--apply", action="store_true", help="Upload files after confirmation."
+    )
+    parser.add_argument("files", type=Path, nargs="+", help="Local receipt files.")
+
+
+def run(
+    args: argparse.Namespace,
+    input_reader: InputReader = input,
+    writer: Writer = print,
+    service_factory: ServiceFactory = get_google_services,
+    file_lister: FileLister = list_intake_files,
+    uploader: Uploader = upload_receipt_file,
+    trash_mover: TrashMover = move_to_trash,
+) -> int:
+    """Prepare local receipts, upload confirmed files, and offer to trash sources."""
+    missing_files = [path for path in args.files if not path.is_file()]
+    if missing_files:
+        missing_file_names = ", ".join(str(path) for path in missing_files)
+        raise ValueError(f"Local file does not exist: {missing_file_names}")
+
+    drive_service, _ = service_factory(args.credentials, args.token)
+    existing_items = file_lister(drive_service, args.intake_folder_id)
+    items = [IntakeItem(None, path.name, path) for path in args.files]
+    try:
+        plans = collect_intake_plans(items, input_reader, writer)
+    except IntakeAborted:
+        writer("Upload cancelled; no Drive changes were made.")
+        return 0
+    validate_intake_plans(plans, existing_items)
+
+    if not plans:
+        writer("No receipts were selected for upload.")
+        return 0
+    if not args.apply:
+        for plan in plans:
+            writer(f"WOULD UPLOAD: {plan.item.filename} -> {plan.new_name}")
+        return 0
+
+    confirmation = input_reader(f"Upload {len(plans)} file(s) to Drive? [y/N]: ")
+    if confirmation.lower() != "y":
+        writer("Upload cancelled; no Drive changes were made.")
+        return 0
+
+    failed = 0
+    for plan in plans:
+        try:
+            uploader(drive_service, plan, args.intake_folder_id)
+        except Exception as error:
+            failed += 1
+            writer(f"FAILED UPLOAD: {plan.item.filename} ({type(error).__name__}: {error})")
+            continue
+        writer(f"UPLOADED: {plan.new_name}")
+        move_source = input_reader("Move local source to Trash? [y/N]: ")
+        if move_source.lower() != "y":
+            continue
+        try:
+            local_path = plan.item.local_path
+            if local_path is None:
+                raise RuntimeError("Upload plan has no local file path.")
+            trash_mover(local_path)
+        except Exception as error:
+            failed += 1
+            writer(
+                f"FAILED TO TRASH: {plan.item.filename} "
+                f"({type(error).__name__}: {error})"
+            )
+        else:
+            writer(f"MOVED TO TRASH: {plan.item.filename}")
+
+    if failed:
+        writer(f"{failed} file operation(s) failed; rerun for remaining files.")
+        return 1
+    writer(f"Uploaded {len(plans)} file(s).")
+    return 0

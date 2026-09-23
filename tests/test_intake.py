@@ -24,8 +24,6 @@ def test_add_arguments_parses_all_options() -> None:
         [
             "--intake-folder-id",
             "intake-folder-id",
-            "--file",
-            "receipt.pdf",
             "--credentials",
             "client.json",
             "--token",
@@ -35,7 +33,6 @@ def test_add_arguments_parses_all_options() -> None:
     )
 
     assert args.intake_folder_id == "intake-folder-id"
-    assert args.file == Path("receipt.pdf")
     assert args.credentials == Path("client.json")
     assert args.token == Path("token.json")
     assert args.apply is True
@@ -117,11 +114,8 @@ def test_validate_intake_plans_rejects_destination_collision() -> None:
         validate_intake_plans([plan], [existing_item])
 
 
-def test_run_previews_a_local_file_without_uploading(tmp_path: Path) -> None:
-    local_file = tmp_path / "2026-01-13 - Home Depot - nails.pdf"
-    local_file.touch()
+def test_run_previews_a_drive_file_without_renaming() -> None:
     args = argparse.Namespace(
-        file=local_file,
         apply=False,
         credentials=Path("client.json"),
         token=Path("token.json"),
@@ -135,8 +129,9 @@ def test_run_previews_a_local_file_without_uploading(tmp_path: Path) -> None:
         input_reader=lambda _: next(answers),
         writer=messages.append,
         service_factory=lambda _credentials, _token: (object(), object()),
-        file_lister=lambda _service, _folder_id: [],
-        uploader=lambda _service, _plan, _folder_id: pytest.fail("No upload in preview."),
+        file_lister=lambda _service, _folder_id: [
+            IntakeItem("file-id", "2026-01-13 - Home Depot - nails.pdf")
+        ],
         rename_batch_applier=lambda _service, _updates, _executor: pytest.fail(
             "No rename in preview."
         ),
@@ -144,16 +139,13 @@ def test_run_previews_a_local_file_without_uploading(tmp_path: Path) -> None:
 
     assert result == 0
     assert messages[-1] == (
-        "WOULD UPLOAD: 2026-01-13 - Home Depot - nails.pdf -> "
+        "WOULD RENAME: 2026-01-13 - Home Depot - nails.pdf -> "
         "2026-01-13 - Home Depot - 10.00 - nails.pdf"
     )
 
 
-def test_run_applies_upload_and_uses_injected_dependencies(tmp_path: Path) -> None:
-    local_file = tmp_path / "receipt.pdf"
-    local_file.touch()
+def test_run_applies_drive_renames_with_injected_dependencies() -> None:
     args = argparse.Namespace(
-        file=local_file,
         apply=True,
         credentials=Path("client.json"),
         token=Path("token.json"),
@@ -161,23 +153,19 @@ def test_run_applies_upload_and_uses_injected_dependencies(tmp_path: Path) -> No
     )
     answers = iter(["2026-01-13", "Home Depot", "10", "nails.pdf", "y"])
     messages: list[str] = []
-    uploads: list[str] = []
+    updates = []
 
     result = run(
         args,
         input_reader=lambda _: next(answers),
         writer=messages.append,
         service_factory=lambda _credentials, _token: (object(), object()),
-        file_lister=lambda _service, _folder_id: [],
-        uploader=lambda _service, plan, _folder_id: uploads.append(plan.new_name),
-        rename_batch_applier=lambda _service, updates, _executor: RenameResult(
-            changed=len(updates), failed=0
+        file_lister=lambda _service, _folder_id: [IntakeItem("file-id", "receipt.pdf")],
+        rename_batch_applier=lambda _service, batch_updates, _executor: (
+            updates.extend(batch_updates) or RenameResult(changed=len(batch_updates), failed=0)
         ),
     )
 
     assert result == 0
-    assert uploads == ["2026-01-13 - Home Depot - 10.00 - nails.pdf"]
-    assert messages[-2:] == [
-        "UPLOADED: 2026-01-13 - Home Depot - 10.00 - nails.pdf",
-        "Renamed 0 file(s).",
-    ]
+    assert updates[0].new_name == "2026-01-13 - Home Depot - 10.00 - nails.pdf"
+    assert messages[-1] == "Renamed 1 file(s)."

@@ -23,6 +23,16 @@ def test_intake_is_available_as_a_subcommand(
     assert "usage: ynab2sheets intake" in capsys.readouterr().out
 
 
+def test_upload_is_available_as_a_subcommand(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as exit_status:
+        main(["upload", "--help"])
+
+    assert exit_status.value.code == 0
+    assert "usage: ynab2sheets upload" in capsys.readouterr().out
+
+
 def test_verbose_is_available_at_the_top_level() -> None:
     args = build_parser().parse_args(["--verbose", "sync"])
 

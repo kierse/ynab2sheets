@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Any, Callable
 from ynab2sheets.rename_receipts import (
     FOLDER_MIME_TYPE,
     RenameUpdate,
-    RenameResult,
     RequestExecutor,
     apply_rename_batches,
     execute_with_retry,
@@ -27,10 +26,7 @@ InputReader = Callable[[str], str]
 Writer = Callable[[str], None]
 ServiceFactory = Callable[[Path, Path], tuple[Any, Any]]
 FileLister = Callable[[Any, str], list["IntakeItem"]]
-Uploader = Callable[[Any, "IntakePlan", str], None]
-RenameBatchApplier = Callable[
-    [Any, list[RenameUpdate], RequestExecutor], RenameResult
-]
+RenameBatchApplier = Callable[[Any, list[RenameUpdate], RequestExecutor], Any]
 DATE_PREFIX_PATTERN = re.compile(
     r"^(?P<date>\d{4}[-/]\d{1,2}[-/]\d{1,2})"
     r"(?:\s*[—–-]\s*|\s+)(?P<remainder>.*)$"
@@ -50,7 +46,7 @@ class ReceiptParts:
 
 @dataclass(frozen=True)
 class IntakeItem:
-    """A remote receipt or a local file awaiting upload."""
+    """A receipt in Drive or a local receipt prepared for upload."""
 
     file_id: str | None
     filename: str
@@ -59,7 +55,7 @@ class IntakeItem:
 
 @dataclass(frozen=True)
 class IntakePlan:
-    """One confirmed rename or upload produced by the intake wizard."""
+    """One standardized receipt filename produced by the intake wizard."""
 
     item: IntakeItem
     new_name: str
@@ -240,30 +236,11 @@ def validate_intake_plans(
         planned_by_name[plan.new_name] = plan
 
 
-def upload_intake_file(service: Resource, plan: IntakePlan, folder_id: str) -> None:
-    """Upload a local file with its confirmed standard receipt filename."""
-    if plan.item.local_path is None:
-        return
-    try:
-        from googleapiclient.http import MediaFileUpload
-    except ImportError as error:
-        raise RuntimeError(
-            "Google API dependencies are missing. Run `python -m pip install -e .`."
-        ) from error
-    media = MediaFileUpload(str(plan.item.local_path), resumable=True)
-    service.files().create(
-        body={"name": plan.new_name, "parents": [folder_id]},
-        media_body=media,
-        fields="id,name",
-    ).execute()
-
-
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     """Register the ``intake`` command's arguments with the main CLI."""
     parser.add_argument(
         "--intake-folder-id", required=True, help="Drive folder ID for receipt intake."
     )
-    parser.add_argument("--file", type=Path, help="Optional local receipt to upload.")
     parser.add_argument(
         "--credentials", type=Path, required=True, help="OAuth client JSON."
     )
@@ -271,7 +248,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--token", type=Path, required=True, help="Local OAuth token path."
     )
     parser.add_argument(
-        "--apply", action="store_true", help="Upload and rename after confirmation."
+        "--apply", action="store_true", help="Rename files after confirmation."
     )
 
 
@@ -281,56 +258,42 @@ def run(
     writer: Writer = print,
     service_factory: ServiceFactory = get_google_services,
     file_lister: FileLister = list_intake_files,
-    uploader: Uploader = upload_intake_file,
     rename_batch_applier: RenameBatchApplier = apply_rename_batches,
 ) -> int:
-    """Run the interactive intake workflow."""
-    if args.file and not args.file.is_file():
-        raise ValueError(f"Local file does not exist: {args.file}")
-
+    """Rename receipts that are already in the Drive intake folder."""
     drive_service, _ = service_factory(args.credentials, args.token)
     existing_items = file_lister(drive_service, args.intake_folder_id)
-    items = list(existing_items)
-    if args.file:
-        items.append(IntakeItem(None, args.file.name, args.file))
 
     try:
-        plans = collect_intake_plans(items, input_reader, writer)
+        plans = collect_intake_plans(existing_items, input_reader, writer)
     except IntakeAborted:
         writer("Intake cancelled; no Drive changes were made.")
         return 0
     validate_intake_plans(plans, existing_items)
 
-    remote_plans = [plan for plan in plans if plan.item.file_id is not None]
-    upload_plans = [plan for plan in plans if plan.item.local_path is not None]
     if not plans:
         writer("No receipts require intake.")
         return 0
     if not args.apply:
         for plan in plans:
-            action = "UPLOAD" if plan.item.local_path else "RENAME"
-            writer(f"WOULD {action}: {plan.item.filename} -> {plan.new_name}")
+            writer(f"WOULD RENAME: {plan.item.filename} -> {plan.new_name}")
         return 0
 
     confirmation = input_reader(
-        f"Apply {len(upload_plans)} upload(s) and {len(remote_plans)} rename(s)? [y/N]: "
+        f"Rename {len(plans)} file(s) in Drive? [y/N]: "
     )
     if confirmation.lower() != "y":
         writer("Intake cancelled; no Drive changes were made.")
         return 0
-    for plan in upload_plans:
-        uploader(drive_service, plan, args.intake_folder_id)
-        writer(f"UPLOADED: {plan.new_name}")
-
     updates = [
         RenameUpdate(
             position=index,
-            total=len(remote_plans),
+            total=len(plans),
             file_id=plan.item.file_id,
             row_numbers="intake",
             new_name=plan.new_name,
         )
-        for index, plan in enumerate(remote_plans, start=1)
+        for index, plan in enumerate(plans, start=1)
     ]
     result = rename_batch_applier(drive_service, updates, execute_with_retry)
     writer(f"Renamed {result.changed} file(s).")

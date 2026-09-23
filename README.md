@@ -103,41 +103,57 @@ python -m pytest
 ruff check .
 ```
 
-## Intake new receipt files
+## Upload local receipt files
 
-`ynab2sheets intake` prepares receipts for a later YNAB sync. It lists the
-direct files in a designated Drive intake folder, derives conservative defaults
-from their names, and prompts for the four required filename parts. A local
-file passed with `--file` is included in the same wizard and is uploaded only
-when you confirm an applied run.
+`ynab2sheets upload` prepares one or more local receipts for a later YNAB sync,
+then uploads them to the designated Drive intake folder. It derives
+conservative defaults from each filename and prompts for the four required
+filename parts.
 
 ```sh
-ynab2sheets intake \
+ynab2sheets upload \
   --intake-folder-id "your-awaiting-import-folder-id" \
   --credentials "/path/to/google-oauth-client.json" \
-  --token "/path/outside/repository/ynab2sheets-token.json"
+  --token "/path/outside/repository/ynab2sheets-token.json" \
+  "/path/to/first-receipt.pdf" \
+  "/path/to/second-receipt.jpg"
 ```
 
 For example, `2026/01/13 - Home Depot - bought some nails.pdf` supplies a
 default date of `2026-01-13`, payee of `Home Depot`, and description of
 `bought some nails.pdf`; cost remains blank and is required. Press Enter to
 accept a displayed value, `s` to skip the current receipt, or `q` to stop with
-no Drive changes. Fully standard remote filenames are left alone.
+no Drive changes.
 
 The command previews its changes by default. Add `--apply` to confirm the
-renames, and optionally include a local file to upload:
+uploads. After each successful upload, it asks whether to move that local source
+file to the operating system Trash; the default is no.
+
+```sh
+ynab2sheets upload \
+  --intake-folder-id "your-awaiting-import-folder-id" \
+  --credentials "/path/to/google-oauth-client.json" \
+  --token "/path/outside/repository/ynab2sheets-token.json" \
+  --apply \
+  "/path/to/new-receipt.pdf"
+```
+
+## Intake files already in Drive
+
+`ynab2sheets intake` handles files that are already in the designated Drive
+intake folder—such as files uploaded from your phone. It uses the same naming
+wizard, skips files that already follow the standard, and previews by default.
+Use `--apply` to confirm its batch rename operation:
 
 ```sh
 ynab2sheets intake \
   --intake-folder-id "your-awaiting-import-folder-id" \
-  --file "/path/to/new-receipt.pdf" \
   --credentials "/path/to/google-oauth-client.json" \
   --token "/path/outside/repository/ynab2sheets-token.json" \
   --apply
 ```
 
-Remote renames use Drive batch requests. Uploads happen only after the final
-confirmation, before those batch renames.
+Remote renames use Drive batch requests.
 
 ## Commands
 
@@ -146,6 +162,7 @@ All operations use the single `ynab2sheets` entry point:
 ```text
 ynab2sheets rename ...  Preview or apply receipt filename changes.
 ynab2sheets intake ...  Interactively prepare receipts in a Drive intake folder.
+ynab2sheets upload ...  Prepare and upload local receipts to that folder.
 ynab2sheets sync        Reserved for the future YNAB-to-Sheets sync.
 ```
 

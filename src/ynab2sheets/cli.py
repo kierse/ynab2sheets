@@ -6,7 +6,7 @@ import argparse
 import logging
 from collections.abc import Callable
 
-from ynab2sheets import intake, rename_receipts
+from ynab2sheets import intake, rename_receipts, upload
 
 CommandHandler = Callable[[argparse.Namespace], int]
 
@@ -44,6 +44,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     intake.add_arguments(intake_parser)
     intake_parser.set_defaults(handler=intake.run)
+
+    upload_parser = subcommands.add_parser(
+        "upload", help="Prepare and upload local receipts to a Drive intake folder."
+    )
+    upload.add_arguments(upload_parser)
+    upload_parser.set_defaults(handler=upload.run)
 
     sync_parser = subcommands.add_parser(
         "sync", help="Sync YNAB data to a Google Sheet (not implemented yet)."
