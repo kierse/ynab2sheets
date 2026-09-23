@@ -1,6 +1,6 @@
 TODO
 ====
-- use a YNAB tab to indicate that an approved transaction should NOT be synced to the sheet
+- use a YNAB tag to indicate that an approved transaction should NOT be synced to the sheet
 
 - Receipt inbox workflow:
   - Upload new receipts to a dedicated Drive inbox folder.
@@ -13,3 +13,6 @@ TODO
   - Store the YNAB transaction ID with the ledger row and receipt metadata so later
     syncs retain the association after files are renamed or moved.
 
+FLAGS
+- ignore transaction
+- squash split transactions
