@@ -10,6 +10,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
+from ynab2sheets.config import AppConfig
 from ynab2sheets.rename_receipts import (
     FOLDER_MIME_TYPE,
     RenameUpdate,
@@ -91,7 +92,10 @@ def parse_receipt_filename(filename: str) -> ReceiptParts:
     except ValueError:
         return ReceiptParts("", "", "", filename)
 
-    segments = [segment.strip() for segment in FILENAME_SEPARATOR_PATTERN.split(match["remainder"])]
+    segments = [
+        segment.strip()
+        for segment in FILENAME_SEPARATOR_PATTERN.split(match["remainder"])
+    ]
     payee = segments[0] if segments else ""
     remainder = segments[1:]
     cost = ""
@@ -224,29 +228,26 @@ def validate_intake_plans(
     """Reject duplicate destination names before making any Drive changes."""
     planned_by_name: dict[str, IntakePlan] = {}
     existing_by_name = {
-        item.filename: item.file_id for item in existing_items if item.file_id is not None
+        item.filename: item.file_id
+        for item in existing_items
+        if item.file_id is not None
     }
     planned_ids = {plan.item.file_id for plan in plans if plan.item.file_id is not None}
     for plan in plans:
         if plan.new_name in planned_by_name:
             raise ValueError(f"Multiple receipts would be named {plan.new_name!r}.")
         existing_id = existing_by_name.get(plan.new_name)
-        if existing_id and existing_id != plan.item.file_id and existing_id not in planned_ids:
+        if (
+            existing_id
+            and existing_id != plan.item.file_id
+            and existing_id not in planned_ids
+        ):
             raise ValueError(f"A receipt already has the name {plan.new_name!r}.")
         planned_by_name[plan.new_name] = plan
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     """Register the ``intake`` command's arguments with the main CLI."""
-    parser.add_argument(
-        "--intake-folder-id", required=True, help="Drive folder ID for receipt intake."
-    )
-    parser.add_argument(
-        "--credentials", type=Path, required=True, help="OAuth client JSON."
-    )
-    parser.add_argument(
-        "--token", type=Path, required=True, help="Local OAuth token path."
-    )
     parser.add_argument(
         "--apply", action="store_true", help="Rename files after confirmation."
     )
@@ -261,8 +262,9 @@ def run(
     rename_batch_applier: RenameBatchApplier = apply_rename_batches,
 ) -> int:
     """Rename receipts that are already in the Drive intake folder."""
-    drive_service, _ = service_factory(args.credentials, args.token)
-    existing_items = file_lister(drive_service, args.intake_folder_id)
+    settings: AppConfig = args.settings
+    drive_service, _ = service_factory(settings.credentials_path, settings.token_path)
+    existing_items = file_lister(drive_service, settings.intake_folder_id)
 
     try:
         plans = collect_intake_plans(existing_items, input_reader, writer)

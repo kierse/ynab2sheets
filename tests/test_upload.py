@@ -3,7 +3,17 @@ from pathlib import Path
 
 import pytest
 
+from ynab2sheets.config import AppConfig
 from ynab2sheets.upload import add_arguments, run
+
+TEST_CONFIG = AppConfig(
+    credentials_path=Path("client.json"),
+    token_path=Path("token.json"),
+    spreadsheet_id="spreadsheet-id",
+    ledger_sheet="Ledger",
+    intake_folder_id="intake-folder-id",
+    receipt_folder_ids={"2026": "receipts-folder-id"},
+)
 
 
 def test_add_arguments_accepts_one_or_more_local_files() -> None:
@@ -12,12 +22,6 @@ def test_add_arguments_accepts_one_or_more_local_files() -> None:
 
     args = parser.parse_args(
         [
-            "--intake-folder-id",
-            "intake-folder-id",
-            "--credentials",
-            "client.json",
-            "--token",
-            "token.json",
             "first.pdf",
             "second.jpg",
         ]
@@ -34,12 +38,6 @@ def test_add_arguments_requires_at_least_one_local_file() -> None:
     with pytest.raises(SystemExit):
         parser.parse_args(
             [
-                "--intake-folder-id",
-                "intake-folder-id",
-                "--credentials",
-                "client.json",
-                "--token",
-                "token.json",
             ]
         )
 
@@ -50,9 +48,7 @@ def test_run_previews_uploads_without_uploading(tmp_path: Path) -> None:
     args = argparse.Namespace(
         files=[local_file],
         apply=False,
-        credentials=Path("client.json"),
-        token=Path("token.json"),
-        intake_folder_id="intake-folder-id",
+        settings=TEST_CONFIG,
     )
     answers = iter(["", "", "10", ""])
     messages: list[str] = []
@@ -63,7 +59,9 @@ def test_run_previews_uploads_without_uploading(tmp_path: Path) -> None:
         writer=messages.append,
         service_factory=lambda _credentials, _token: (object(), object()),
         file_lister=lambda _service, _folder_id: [],
-        uploader=lambda _service, _plan, _folder_id: pytest.fail("No upload in preview."),
+        uploader=lambda _service, _plan, _folder_id: pytest.fail(
+            "No upload in preview."
+        ),
         trash_mover=lambda _path: pytest.fail("No trash action in preview."),
     )
 
@@ -80,9 +78,7 @@ def test_run_uploads_then_offers_to_trash_each_source(tmp_path: Path) -> None:
     args = argparse.Namespace(
         files=[local_file],
         apply=True,
-        credentials=Path("client.json"),
-        token=Path("token.json"),
-        intake_folder_id="intake-folder-id",
+        settings=TEST_CONFIG,
     )
     answers = iter(["2026-01-13", "Home Depot", "10", "nails.pdf", "y", "y"])
     messages: list[str] = []

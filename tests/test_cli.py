@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from ynab2sheets.cli import build_parser, main
@@ -37,6 +39,14 @@ def test_verbose_is_available_at_the_top_level() -> None:
     args = build_parser().parse_args(["--verbose", "sync"])
 
     assert args.verbose is True
+
+
+def test_config_path_is_available_at_the_top_level() -> None:
+    args = build_parser().parse_args(
+        ["--config", "/tmp/ynab2sheets.toml", "rename", "--year", "2026"]
+    )
+
+    assert args.config == Path("/tmp/ynab2sheets.toml")
 
 
 def test_sync_reports_that_it_is_not_implemented(

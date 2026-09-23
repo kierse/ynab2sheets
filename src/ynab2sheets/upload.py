@@ -6,6 +6,7 @@ import argparse
 from pathlib import Path
 from typing import Any, Callable
 
+from ynab2sheets.config import AppConfig
 from ynab2sheets.intake import (
     IntakeAborted,
     IntakeItem,
@@ -56,15 +57,6 @@ def move_to_trash(path: Path) -> None:
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     """Register the ``upload`` command's arguments with the main CLI."""
     parser.add_argument(
-        "--intake-folder-id", required=True, help="Drive folder ID for receipt intake."
-    )
-    parser.add_argument(
-        "--credentials", type=Path, required=True, help="OAuth client JSON."
-    )
-    parser.add_argument(
-        "--token", type=Path, required=True, help="Local OAuth token path."
-    )
-    parser.add_argument(
         "--apply", action="store_true", help="Upload files after confirmation."
     )
     parser.add_argument("files", type=Path, nargs="+", help="Local receipt files.")
@@ -85,8 +77,9 @@ def run(
         missing_file_names = ", ".join(str(path) for path in missing_files)
         raise ValueError(f"Local file does not exist: {missing_file_names}")
 
-    drive_service, _ = service_factory(args.credentials, args.token)
-    existing_items = file_lister(drive_service, args.intake_folder_id)
+    settings: AppConfig = args.settings
+    drive_service, _ = service_factory(settings.credentials_path, settings.token_path)
+    existing_items = file_lister(drive_service, settings.intake_folder_id)
     items = [IntakeItem(None, path.name, path) for path in args.files]
     try:
         plans = collect_intake_plans(items, input_reader, writer)
@@ -111,10 +104,13 @@ def run(
     failed = 0
     for plan in plans:
         try:
-            uploader(drive_service, plan, args.intake_folder_id)
+            uploader(drive_service, plan, settings.intake_folder_id)
         except Exception as error:
             failed += 1
-            writer(f"FAILED UPLOAD: {plan.item.filename} ({type(error).__name__}: {error})")
+            writer(
+                f"FAILED UPLOAD: {plan.item.filename} "
+                f"({type(error).__name__}: {error})"
+            )
             continue
         writer(f"UPLOADED: {plan.new_name}")
         move_source = input_reader("Move local source to Trash? [y/N]: ")

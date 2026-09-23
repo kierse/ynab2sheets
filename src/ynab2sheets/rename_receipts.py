@@ -20,6 +20,8 @@ from urllib.parse import urlparse
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
+from ynab2sheets.config import AppConfig, ConfigError
+
 if TYPE_CHECKING:
     from googleapiclient.discovery import Resource
 
@@ -587,29 +589,11 @@ def rename_receipts(
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     """Register the ``rename`` command's arguments with the main CLI."""
-    source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument(
+    parser.add_argument(
         "--ledger", type=Path, help="Path to an XLSX ledger (legacy input)."
-    )
-    source.add_argument(
-        "--spreadsheet-id", help="ID of the Google Sheets ledger."
-    )
-    parser.add_argument(
-        "--credentials", type=Path, required=True, help="OAuth client JSON."
-    )
-    parser.add_argument(
-        "--token", type=Path, required=True, help="Local OAuth token path."
     )
     parser.add_argument(
         "--year", type=int, required=True, help="Ledger year to process."
-    )
-    parser.add_argument(
-        "--sheet", type=str, required=True, help="Worksheet name."
-    )
-    parser.add_argument(
-        "--receipts-folder-id",
-        required=True,
-        help="Drive folder ID containing this year's receipts and subfolders.",
     )
     parser.add_argument(
         "--apply", action="store_true", help="Actually rename Drive files."
@@ -618,18 +602,25 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 def run(args: argparse.Namespace) -> int:
     """Run the receipt renaming operation with already-parsed CLI arguments."""
+    settings: AppConfig = args.settings
+    receipts_folder_id = settings.receipt_folder_id(args.year)
+    if receipts_folder_id is None:
+        raise ConfigError(
+            f'Receipt folder ID is required; add receipts.year_folders."{args.year}" '
+            "to the config file."
+        )
     LOGGER.info("Preparing a receipt rename preview for %s.", args.year)
     drive_service, sheets_service = get_google_services(
-        args.credentials, args.token
+        settings.credentials_path, settings.token_path
     )
-    if args.spreadsheet_id:
-        LOGGER.info("Reading ledger rows from Google Sheets tab %s.", args.sheet)
+    if args.ledger is None:
+        LOGGER.info("Reading ledger rows from Google Sheets tab %s.", settings.ledger_sheet)
         source_rows = read_google_sheet(
-            sheets_service, args.spreadsheet_id, args.sheet
+            sheets_service, settings.spreadsheet_id, settings.ledger_sheet
         )
     else:
-        LOGGER.info("Reading ledger rows from XLSX tab %s.", args.sheet)
-        source_rows = read_xlsx_sheet(args.ledger, args.sheet)
+        LOGGER.info("Reading ledger rows from XLSX tab %s.", settings.ledger_sheet)
+        source_rows = read_xlsx_sheet(args.ledger, settings.ledger_sheet)
     rows = ledger_rows_for_year(source_rows, args.year)
     plans = create_rename_plans(rows)
     LOGGER.info(
@@ -640,7 +631,7 @@ def run(args: argparse.Namespace) -> int:
     print(f"Found {len(plans)} receipt file(s) linked from {args.year} Ledger rows.")
     LOGGER.info("Listing receipt files under the configured Drive folder.")
     existing_filenames = list_files_in_folder_tree(
-        drive_service, args.receipts_folder_id
+        drive_service, receipts_folder_id
     )
     LOGGER.info(
         "Found %d files in the configured Drive folder.",

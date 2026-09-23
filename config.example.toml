@@ -1,0 +1,17 @@
+# Copy this file to ~/.ynab2sheets/config.toml and replace every placeholder.
+# This file contains paths and Google IDs only. Keep the OAuth JSON and token
+# themselves outside the repository.
+
+[google]
+credentials_path = "/path/to/google-oauth-client.json"
+token_path = "/path/to/ynab2sheets-token.json"
+
+[ledger]
+spreadsheet_id = "your-google-spreadsheet-id"
+sheet = "Ledger"
+
+[drive]
+intake_folder_id = "your-awaiting-import-folder-id"
+
+[receipts.year_folders]
+"2026" = "your-2026-receipts-folder-id"

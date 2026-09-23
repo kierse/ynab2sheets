@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from ynab2sheets.config import AppConfig
 from ynab2sheets.intake import (
     IntakeItem,
     IntakePlan,
@@ -15,6 +16,15 @@ from ynab2sheets.intake import (
 )
 from ynab2sheets.rename_receipts import RenameResult
 
+TEST_CONFIG = AppConfig(
+    credentials_path=Path("client.json"),
+    token_path=Path("token.json"),
+    spreadsheet_id="spreadsheet-id",
+    ledger_sheet="Ledger",
+    intake_folder_id="intake-folder-id",
+    receipt_folder_ids={"2026": "receipts-folder-id"},
+)
+
 
 def test_add_arguments_parses_all_options() -> None:
     parser = argparse.ArgumentParser()
@@ -22,43 +32,20 @@ def test_add_arguments_parses_all_options() -> None:
 
     args = parser.parse_args(
         [
-            "--intake-folder-id",
-            "intake-folder-id",
-            "--credentials",
-            "client.json",
-            "--token",
-            "token.json",
             "--apply",
         ]
     )
 
-    assert args.intake_folder_id == "intake-folder-id"
-    assert args.credentials == Path("client.json")
-    assert args.token == Path("token.json")
     assert args.apply is True
 
 
-@pytest.mark.parametrize(
-    "missing_option",
-    ["--intake-folder-id", "--credentials", "--token"],
-)
-def test_add_arguments_requires_every_required_option(missing_option: str) -> None:
+def test_add_arguments_uses_config_for_shared_options() -> None:
     parser = argparse.ArgumentParser()
     add_arguments(parser)
-    options = {
-        "--intake-folder-id": "intake-folder-id",
-        "--credentials": "client.json",
-        "--token": "token.json",
-    }
-    arguments = [
-        item
-        for option, value in options.items()
-        if option != missing_option
-        for item in (option, value)
-    ]
 
-    with pytest.raises(SystemExit):
-        parser.parse_args(arguments)
+    args = parser.parse_args([])
+
+    assert args.apply is False
 
 
 def test_parse_receipt_filename_uses_partial_defaults() -> None:
@@ -117,9 +104,7 @@ def test_validate_intake_plans_rejects_destination_collision() -> None:
 def test_run_previews_a_drive_file_without_renaming() -> None:
     args = argparse.Namespace(
         apply=False,
-        credentials=Path("client.json"),
-        token=Path("token.json"),
-        intake_folder_id="intake-folder-id",
+        settings=TEST_CONFIG,
     )
     answers = iter(["", "", "10", ""])
     messages: list[str] = []
@@ -147,9 +132,7 @@ def test_run_previews_a_drive_file_without_renaming() -> None:
 def test_run_applies_drive_renames_with_injected_dependencies() -> None:
     args = argparse.Namespace(
         apply=True,
-        credentials=Path("client.json"),
-        token=Path("token.json"),
-        intake_folder_id="intake-folder-id",
+        settings=TEST_CONFIG,
     )
     answers = iter(["2026-01-13", "Home Depot", "10", "nails.pdf", "y"])
     messages: list[str] = []
@@ -161,11 +144,16 @@ def test_run_applies_drive_renames_with_injected_dependencies() -> None:
         writer=messages.append,
         service_factory=lambda _credentials, _token: (object(), object()),
         file_lister=lambda _service, _folder_id: [IntakeItem("file-id", "receipt.pdf")],
-        rename_batch_applier=lambda _service, batch_updates, _executor: (
-            updates.extend(batch_updates) or RenameResult(changed=len(batch_updates), failed=0)
+        rename_batch_applier=lambda _service, batch_updates, _executor: _rename_result(
+            updates, batch_updates
         ),
     )
 
     assert result == 0
     assert updates[0].new_name == "2026-01-13 - Home Depot - 10.00 - nails.pdf"
     assert messages[-1] == "Renamed 1 file(s)."
+
+
+def _rename_result(updates: list, batch_updates: list) -> RenameResult:
+    updates.extend(batch_updates)
+    return RenameResult(changed=len(batch_updates), failed=0)

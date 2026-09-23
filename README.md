@@ -36,39 +36,37 @@ YYYY-MM-DD - Payee - 123.45 - existing description.pdf
    python -m pip install -e .
    ```
 
-3. Run a dry run. The first run opens a browser for Google authorization:
+3. Create the default local configuration file and fill in its placeholders:
 
    ```sh
-   ynab2sheets rename \
-     --spreadsheet-id "your-google-spreadsheet-id" \
-     --credentials "/path/to/google-oauth-client.json" \
-     --token "/path/outside/repository/ynab2sheets-token.json" \
-     --year 2026 \
-     --sheet Ledger \
-     --receipts-folder-id "your-2026-receipts-folder-id"
+   mkdir -p ~/.ynab2sheets
+   cp config.example.toml ~/.ynab2sheets/config.toml
+   ```
+
+   The config contains paths and Google IDs, not the OAuth client JSON or
+   token contents. It maps each receipt year to its Drive parent folder.
+   Use `--config /another/path/config.toml` before the subcommand when you
+   need a different configuration file.
+
+4. Run a dry run. The first run opens a browser for Google authorization:
+
+   ```sh
+   ynab2sheets rename --year 2026
    ```
 
 Review every `WOULD RENAME` line. The command does not change Drive unless you
 add `--apply`:
 
 ```sh
-ynab2sheets rename \
-  --spreadsheet-id "your-google-spreadsheet-id" \
-  --credentials "/path/to/google-oauth-client.json" \
-  --token "/path/outside/repository/ynab2sheets-token.json" \
-  --year 2026 \
-  --sheet Ledger \
-  --receipts-folder-id "your-2026-receipts-folder-id" \
-  --apply
+ynab2sheets rename --year 2026 --apply
 ```
 
 An XLSX export remains available as a fallback via `--ledger "/path/to/Ledger.xlsx"`.
-Use either `--spreadsheet-id` or `--ledger`, not both.
 
-`--receipts-folder-id` is required and must identify the selected year's parent
-receipt folder. The command lists that folder and all subfolders once, uses the
-returned filename metadata instead of one Drive read per receipt, and reports
-linked receipts that are outside the configured folder.
+The selected year's configured receipt folder must identify its parent receipt
+folder. The command lists it and all subfolders once, uses the returned
+filename metadata instead of one Drive read per receipt, and reports linked
+receipts that are outside the configured folder.
 
 If the virtual environment is not activated, run the command directly:
 
@@ -80,7 +78,7 @@ Add `--verbose` before the subcommand to show safe progress information while
 troubleshooting:
 
 ```sh
-ynab2sheets --verbose rename --spreadsheet-id "your-google-spreadsheet-id" ...
+ynab2sheets --verbose rename --year 2026
 ```
 
 Drive requests retry transient timeouts and temporary API errors with bounded
@@ -112,9 +110,6 @@ filename parts.
 
 ```sh
 ynab2sheets upload \
-  --intake-folder-id "your-awaiting-import-folder-id" \
-  --credentials "/path/to/google-oauth-client.json" \
-  --token "/path/outside/repository/ynab2sheets-token.json" \
   "/path/to/first-receipt.pdf" \
   "/path/to/second-receipt.jpg"
 ```
@@ -131,9 +126,6 @@ file to the operating system Trash; the default is no.
 
 ```sh
 ynab2sheets upload \
-  --intake-folder-id "your-awaiting-import-folder-id" \
-  --credentials "/path/to/google-oauth-client.json" \
-  --token "/path/outside/repository/ynab2sheets-token.json" \
   --apply \
   "/path/to/new-receipt.pdf"
 ```
@@ -147,9 +139,6 @@ Use `--apply` to confirm its batch rename operation:
 
 ```sh
 ynab2sheets intake \
-  --intake-folder-id "your-awaiting-import-folder-id" \
-  --credentials "/path/to/google-oauth-client.json" \
-  --token "/path/outside/repository/ynab2sheets-token.json" \
   --apply
 ```
 

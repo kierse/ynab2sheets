@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import logging
 from collections.abc import Callable
+from pathlib import Path
 
+from ynab2sheets.config import DEFAULT_CONFIG_PATH, ConfigError, load_config
 from ynab2sheets import intake, rename_receipts, upload
 
 CommandHandler = Callable[[argparse.Namespace], int]
@@ -30,6 +32,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--verbose",
         action="store_true",
         help="Show progress information without revealing credentials or tokens.",
+    )
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=DEFAULT_CONFIG_PATH,
+        help="TOML configuration file (default: ~/.ynab2sheets/config.toml).",
     )
     subcommands = parser.add_subparsers(dest="command", required=True)
 
@@ -67,4 +75,10 @@ def main(arguments: list[str] | None = None) -> None:
         format="%(levelname)s: %(message)s",
     )
     handler: CommandHandler = args.handler
-    raise SystemExit(handler(args))
+    if args.command == "sync":
+        raise SystemExit(handler(args))
+    try:
+        args.settings = load_config(args.config)
+        raise SystemExit(handler(args))
+    except ConfigError as error:
+        parser.error(str(error))

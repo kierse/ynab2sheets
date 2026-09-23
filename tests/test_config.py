@@ -1,0 +1,66 @@
+from pathlib import Path
+
+import pytest
+
+from ynab2sheets.config import ConfigError, load_config
+
+
+def test_load_config_reads_shared_command_settings(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(
+        """
+[google]
+credentials_path = "/secure/client.json"
+token_path = "/secure/token.json"
+
+[ledger]
+spreadsheet_id = "spreadsheet-id"
+sheet = "Ledger"
+
+[drive]
+intake_folder_id = "intake-folder-id"
+
+[receipts.year_folders]
+"2026" = "receipts-folder-id"
+""".strip(),
+        encoding="utf-8",
+    )
+
+    config = load_config(config_path)
+
+    assert config.credentials_path == Path("/secure/client.json")
+    assert config.token_path == Path("/secure/token.json")
+    assert config.spreadsheet_id == "spreadsheet-id"
+    assert config.ledger_sheet == "Ledger"
+    assert config.intake_folder_id == "intake-folder-id"
+    assert config.receipt_folder_id(2026) == "receipts-folder-id"
+
+
+def test_load_config_explains_a_missing_file(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="Create it from config.example.toml"):
+        load_config(tmp_path / "missing.toml")
+
+
+def test_load_config_requires_every_shared_setting(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(
+        """
+[google]
+credentials_path = "client.json"
+
+[ledger]
+spreadsheet_id = "spreadsheet-id"
+sheet = "Ledger"
+
+[drive]
+intake_folder_id = "intake-folder-id"
+
+[receipts.year_folders]
+"2026" = "receipts-folder-id"
+""".strip(),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ConfigError, match="google.token_path is required"):
+        load_config(config_path)
+

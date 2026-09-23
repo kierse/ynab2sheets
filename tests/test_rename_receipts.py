@@ -30,26 +30,14 @@ def test_add_arguments_parses_all_options() -> None:
         [
             "--ledger",
             "ledger.xlsx",
-            "--credentials",
-            "client.json",
-            "--token",
-            "token.json",
             "--year",
             "2025",
-            "--sheet",
-            "Audit",
-            "--receipts-folder-id",
-            "receipts-folder-id",
             "--apply",
         ]
     )
 
     assert args.ledger.name == "ledger.xlsx"
-    assert args.credentials.name == "client.json"
-    assert args.token.name == "token.json"
     assert args.year == 2025
-    assert args.sheet == "Audit"
-    assert args.receipts_folder_id == "receipts-folder-id"
     assert args.apply is True
 
 
@@ -59,41 +47,25 @@ def test_add_arguments_defaults_apply_to_false() -> None:
 
     args = parser.parse_args(
         [
-            "--spreadsheet-id",
-            "spreadsheet-id",
-            "--credentials",
-            "client.json",
-            "--token",
-            "token.json",
             "--year",
             "2026",
-            "--sheet",
-            "Ledger",
-            "--receipts-folder-id",
-            "receipts-folder-id",
         ]
     )
 
-    assert args.spreadsheet_id == "spreadsheet-id"
-    assert args.credentials.name == "client.json"
-    assert args.token.name == "token.json"
+    assert args.ledger is None
     assert args.apply is False
 
 
 @pytest.mark.parametrize(
     "missing_option",
-    ["--credentials", "--token", "--year", "--sheet", "--receipts-folder-id"],
+    ["--year"],
 )
 def test_add_arguments_requires_every_required_option(missing_option: str) -> None:
     parser = argparse.ArgumentParser()
     add_arguments(parser)
     options = {
         "--ledger": "ledger.xlsx",
-        "--credentials": "client.json",
-        "--token": "token.json",
         "--year": "2026",
-        "--sheet": "Ledger",
-        "--receipts-folder-id": "receipts-folder-id",
     }
     arguments = [
         item
@@ -106,48 +78,27 @@ def test_add_arguments_requires_every_required_option(missing_option: str) -> No
         parser.parse_args(arguments)
 
 
-def test_add_arguments_requires_one_ledger_source() -> None:
+def test_add_arguments_allows_a_configured_ledger_source() -> None:
+    parser = argparse.ArgumentParser()
+    add_arguments(parser)
+
+    args = parser.parse_args(["--year", "2026"])
+
+    assert args.ledger is None
+    assert not hasattr(args, "spreadsheet_id")
+
+
+def test_add_arguments_rejects_removed_spreadsheet_override() -> None:
     parser = argparse.ArgumentParser()
     add_arguments(parser)
 
     with pytest.raises(SystemExit):
         parser.parse_args(
             [
-                "--credentials",
-                "client.json",
-                "--token",
-                "token.json",
-                "--year",
-                "2026",
-                "--sheet",
-                "Ledger",
-                "--receipts-folder-id",
-                "receipts-folder-id",
-            ]
-        )
-
-
-def test_add_arguments_rejects_both_ledger_sources() -> None:
-    parser = argparse.ArgumentParser()
-    add_arguments(parser)
-
-    with pytest.raises(SystemExit):
-        parser.parse_args(
-            [
-                "--ledger",
-                "ledger.xlsx",
                 "--spreadsheet-id",
                 "spreadsheet-id",
-                "--credentials",
-                "client.json",
-                "--token",
-                "token.json",
                 "--year",
                 "2026",
-                "--sheet",
-                "Ledger",
-                "--receipts-folder-id",
-                "receipts-folder-id",
             ]
         )
 
