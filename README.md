@@ -118,7 +118,8 @@ For example, `2026/01/13 - Home Depot - bought some nails.pdf` supplies a
 default date of `2026-01-13`, payee of `Home Depot`, and description of
 `bought some nails.pdf`; cost remains blank and is required. Press Enter to
 accept a displayed value, `s` to skip the current receipt, or `q` to stop with
-no Drive changes.
+no Drive changes. When a filename has no usable date, the Date prompt defaults
+to the current date.
 
 The command previews its changes by default. Add `--apply` to confirm the
 uploads. After each successful upload, it asks whether to move that local source

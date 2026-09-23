@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 
 InputReader = Callable[[str], str]
 Writer = Callable[[str], None]
+DateProvider = Callable[[], date]
 ServiceFactory = Callable[[Path, Path], tuple[Any, Any]]
 FileLister = Callable[[Any, str], list["IntakeItem"]]
 RenameBatchApplier = Callable[[Any, list[RenameUpdate], RequestExecutor], Any]
@@ -149,6 +150,7 @@ def collect_intake_plans(
     items: list[IntakeItem],
     input_reader: InputReader = input,
     writer: Writer = print,
+    date_provider: DateProvider = date.today,
 ) -> list[IntakePlan]:
     """Run the receipt naming wizard and return confirmed file plans."""
     plans: list[IntakePlan] = []
@@ -167,8 +169,9 @@ def collect_intake_plans(
                 writer(f"UNCHANGED: {item.filename}")
                 continue
         writer(f"\nReceipt: {item.filename}")
+        date_default = defaults.receipt_date or date_provider().isoformat()
         receipt_date = _prompt_required(
-            "Date", defaults.receipt_date, normalize_date, input_reader, writer
+            "Date", date_default, normalize_date, input_reader, writer
         )
         if receipt_date is None:
             writer("SKIPPED")

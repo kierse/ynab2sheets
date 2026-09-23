@@ -1,4 +1,5 @@
 import argparse
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -75,6 +76,20 @@ def test_collect_intake_plans_requires_a_cost() -> None:
         )
     ]
     assert "Cost is required. Enter s to skip or q to stop." in messages
+
+
+def test_collect_intake_plans_defaults_a_missing_date_to_today() -> None:
+    answers = iter(["", "Home Depot", "12.50", "nails.pdf"])
+    item = IntakeItem(None, "receipt.pdf")
+
+    plans = collect_intake_plans(
+        [item],
+        input_reader=lambda _: next(answers),
+        writer=lambda _: None,
+        date_provider=lambda: date(2026, 9, 22),
+    )
+
+    assert plans[0].new_name == "2026-09-22 - Home Depot - 12.50 - nails.pdf"
 
 
 def test_collect_intake_plans_leaves_standard_remote_files_unchanged() -> None:
