@@ -13,10 +13,3 @@ TODO
   - Store the YNAB transaction ID with the ledger row and receipt metadata so later
     syncs retain the association after files are renamed or moved.
 
-- add ynab2sheets subcommand that acts as a file upload wizard
-  - takes path to a receipt
-  - asks date (default to current date)
-  - asks for payee
-  - asks for dollar amount
-  - asks for description
-  - uploads file to directory in drive ready for next sync

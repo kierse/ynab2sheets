@@ -122,7 +122,7 @@ no Drive changes.
 
 The command previews its changes by default. Add `--apply` to confirm the
 uploads. After each successful upload, it asks whether to move that local source
-file to the operating system Trash; the default is no.
+file to the operating system Trash; the default is yes.
 
 ```sh
 ynab2sheets upload \
@@ -135,7 +135,8 @@ ynab2sheets upload \
 `ynab2sheets intake` handles files that are already in the designated Drive
 intake folder—such as files uploaded from your phone. It uses the same naming
 wizard, skips files that already follow the standard, and previews by default.
-Use `--apply` to confirm its batch rename operation:
+Use `--apply` to confirm its batch rename operation; that final confirmation
+defaults to yes:
 
 ```sh
 ynab2sheets intake \

@@ -96,8 +96,8 @@ def run(
             writer(f"WOULD UPLOAD: {plan.item.filename} -> {plan.new_name}")
         return 0
 
-    confirmation = input_reader(f"Upload {len(plans)} file(s) to Drive? [y/N]: ")
-    if confirmation.lower() != "y":
+    confirmation = input_reader(f"Upload {len(plans)} file(s) to Drive? [Y/n]: ")
+    if confirmation.lower() not in {"", "y"}:
         writer("Upload cancelled; no Drive changes were made.")
         return 0
 
@@ -113,8 +113,8 @@ def run(
             )
             continue
         writer(f"UPLOADED: {plan.new_name}")
-        move_source = input_reader("Move local source to Trash? [y/N]: ")
-        if move_source.lower() != "y":
+        move_source = input_reader("Move local source to Trash? [Y/n]: ")
+        if move_source.lower() not in {"", "y"}:
             continue
         try:
             local_path = plan.item.local_path

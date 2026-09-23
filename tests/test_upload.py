@@ -80,7 +80,7 @@ def test_run_uploads_then_offers_to_trash_each_source(tmp_path: Path) -> None:
         apply=True,
         settings=TEST_CONFIG,
     )
-    answers = iter(["2026-01-13", "Home Depot", "10", "nails.pdf", "y", "y"])
+    answers = iter(["2026-01-13", "Home Depot", "10", "nails.pdf", "", ""])
     messages: list[str] = []
     uploads: list[str] = []
     trashed: list[Path] = []

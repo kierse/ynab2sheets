@@ -282,9 +282,9 @@ def run(
         return 0
 
     confirmation = input_reader(
-        f"Rename {len(plans)} file(s) in Drive? [y/N]: "
+        f"Rename {len(plans)} file(s) in Drive? [Y/n]: "
     )
-    if confirmation.lower() != "y":
+    if confirmation.lower() not in {"", "y"}:
         writer("Intake cancelled; no Drive changes were made.")
         return 0
     updates = [

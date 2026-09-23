@@ -134,7 +134,7 @@ def test_run_applies_drive_renames_with_injected_dependencies() -> None:
         apply=True,
         settings=TEST_CONFIG,
     )
-    answers = iter(["2026-01-13", "Home Depot", "10", "nails.pdf", "y"])
+    answers = iter(["2026-01-13", "Home Depot", "10", "nails.pdf", ""])
     messages: list[str] = []
     updates = []
 
