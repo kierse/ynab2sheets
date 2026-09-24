@@ -19,6 +19,12 @@ from ynab2sheets.config import AppConfig
 
 API_BASE_URL = "https://api.ynab.com/v1"
 CLEARED_STATUSES = frozenset({"cleared", "reconciled"})
+ACCOUNT_TRANSACTION_TYPES = {
+    "checking": "Debit",
+    "savings": "Debit",
+    "cash": "Debit",
+    "creditCard": "Credit",
+}
 JsonResponse = Mapping[str, Any]
 JsonGetter = Callable[[str, Mapping[str, str]], JsonResponse]
 Writer = Callable[[str], None]
@@ -39,6 +45,15 @@ class CategoryInfo:
 
 
 @dataclass(frozen=True)
+class AccountInfo:
+    """Account metadata used to label a future Audit row."""
+
+    account_id: str
+    account_name: str
+    account_type: str
+
+
+@dataclass(frozen=True)
 class AuditRow:
     """One eligible YNAB transaction or subtransaction for a future Audit tab."""
 
@@ -47,12 +62,13 @@ class AuditRow:
     transaction_date: date
     unit: str
     payee: str
-    direction: str
+    transaction_type: str
     type_1: str
     type_2: str
     amount: Decimal
     memo: str
     account_name: str
+    account_type: str
     category_group_name: str
     category_name: str
     cleared: str
@@ -135,6 +151,19 @@ class YnabClient:
                 )
         return categories
 
+    def fetch_accounts(self, plan_id: str) -> dict[str, AccountInfo]:
+        """Return every account keyed by ID."""
+        data = self._get_data(f"plans/{plan_id}/accounts")
+        accounts: dict[str, AccountInfo] = {}
+        for account in _mapping_list(data, "accounts", "accounts response"):
+            account_id = _required_text(account, "id", "account")
+            accounts[account_id] = AccountInfo(
+                account_id=account_id,
+                account_name=_required_text(account, "name", "account"),
+                account_type=_required_text(account, "type", "account"),
+            )
+        return accounts
+
     def fetch_transactions(self, plan_id: str) -> list[Mapping[str, Any]]:
         """Return all non-pending transactions for the configured YNAB plan."""
         data = self._get_data(f"plans/{plan_id}/transactions")
@@ -212,6 +241,7 @@ def _flag(value: Any) -> str | None:
 def prepare_audit_rows(
     transactions: list[Mapping[str, Any]],
     categories: Mapping[str, CategoryInfo],
+    accounts: Mapping[str, AccountInfo],
     settings: AppConfig,
 ) -> SyncPreparation:
     """Filter and normalize YNAB data into future Audit rows without writing it."""
@@ -249,6 +279,20 @@ def prepare_audit_rows(
         transaction_date = _parse_date(transaction)
         if transaction_date is None:
             issues.append(f"{transaction_id}: invalid transaction date")
+            continue
+        account_id = transaction.get("account_id")
+        if not isinstance(account_id, str) or not account_id:
+            issues.append(f"{transaction_id}: missing account ID")
+            continue
+        account = accounts.get(account_id)
+        if account is None:
+            issues.append(f"{transaction_id}: unknown account ID {account_id}")
+            continue
+        transaction_type = ACCOUNT_TRANSACTION_TYPES.get(account.account_type)
+        if transaction_type is None:
+            issues.append(
+                f"{transaction_id}: unsupported account type {account.account_type!r}"
+            )
             continue
         subtransactions = transaction.get("subtransactions") or []
         if not isinstance(subtransactions, list) or not all(
@@ -313,12 +357,13 @@ def prepare_audit_rows(
                     transaction_date=transaction_date,
                     unit=unit,
                     payee=payee,
-                    direction="Debit" if amount >= 0 else "Credit",
+                    transaction_type=transaction_type,
                     type_1=type_1,
                     type_2=type_2,
                     amount=amount,
                     memo=memo,
-                    account_name=_text(transaction.get("account_name")),
+                    account_name=account.account_name,
+                    account_type=account.account_type,
                     category_group_name=category.group_name,
                     category_name=category.category_name,
                     cleared=cleared,
@@ -358,8 +403,9 @@ def run(
     settings: AppConfig = args.settings
     client = client_factory(load_access_token(settings.ynab_access_token_path))
     categories = client.fetch_categories(settings.ynab_budget_id)
+    accounts = client.fetch_accounts(settings.ynab_budget_id)
     transactions = client.fetch_transactions(settings.ynab_budget_id)
-    preparation = prepare_audit_rows(transactions, categories, settings)
+    preparation = prepare_audit_rows(transactions, categories, accounts, settings)
     _write_report(preparation.report, writer)
     writer("No Google Sheet data was changed.")
     return 0
@@ -377,6 +423,6 @@ def _write_report(report: SyncReport, writer: Writer) -> None:
     writer(f"Skipped non-rental categories: {report.skipped_non_rental}")
     writer(f"Skipped uncategorized: {report.skipped_uncategorized}")
     if report.validation_issues:
-        writer("Category validation issues:")
+        writer("Validation issues:")
         for issue in report.validation_issues:
             writer(f"- {issue}")

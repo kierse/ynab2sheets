@@ -171,9 +171,12 @@ Run the preflight with:
 ynab2sheets sync
 ```
 
-It fetches YNAB categories and non-pending transactions, then keeps only
-approved, cleared or reconciled entries in a category group beginning with the
-configured prefix. It expands splits into prospective Audit rows, excludes the
+It fetches YNAB accounts, categories, and non-pending transactions, then keeps
+only approved, cleared or reconciled entries in a category group beginning with
+the configured prefix. Each prospective Audit row includes its YNAB account and
+a transaction type derived from the account type: checking, savings, and cash
+are `Debit`; credit cards are `Credit`. Unsupported account types are reported
+without guessing. It expands splits into prospective Audit rows, excludes the
 Ignore flag and transfers, and reports category-convention problems without
 guessing. Category names may be either `Type 1` or `Type 1 > Type 2` with an
 optional third schedule segment. A split with the Squash flag is marked for

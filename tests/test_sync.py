@@ -8,6 +8,7 @@ import pytest
 
 from ynab2sheets.config import AppConfig
 from ynab2sheets.sync import (
+    AccountInfo,
     CategoryInfo,
     YnabApiError,
     YnabClient,
@@ -67,7 +68,7 @@ def test_prepare_audit_rows_filters_and_parses_rental_transactions() -> None:
         },
     ]
 
-    preparation = prepare_audit_rows(transactions, categories, settings)
+    preparation = prepare_audit_rows(transactions, categories, _accounts(), settings)
 
     assert len(preparation.audit_rows) == 3
     hydro, split_01, split_02 = preparation.audit_rows
@@ -76,7 +77,9 @@ def test_prepare_audit_rows_filters_and_parses_rental_transactions() -> None:
     assert hydro.type_1 == "Utility"
     assert hydro.type_2 == "Hydro"
     assert hydro.amount == Decimal("-91.43")
-    assert hydro.direction == "Credit"
+    assert hydro.transaction_type == "Credit"
+    assert hydro.account_name == "T-BMO MC"
+    assert hydro.account_type == "creditCard"
     assert split_01.parent_transaction_id == "split"
     assert split_01.source_id == "split-01"
     assert split_01.unit == "01"
@@ -104,12 +107,40 @@ def test_prepare_audit_rows_accepts_a_single_type_category() -> None:
     }
 
     preparation = prepare_audit_rows(
-        [_transaction("loss", category_id="losses")], categories, settings
+        [_transaction("loss", category_id="losses")], categories, _accounts(), settings
     )
 
     assert preparation.audit_rows[0].type_1 == "Losses"
     assert preparation.audit_rows[0].type_2 == ""
     assert preparation.report.validation_issues == ()
+
+
+def test_prepare_audit_rows_derives_transaction_type_from_account_type() -> None:
+    categories = {
+        "hydro": CategoryInfo("hydro", "🏠 10 Irene > Main", "Utility > Hydro")
+    }
+    transactions = [
+        _transaction(
+            "chequing-expense",
+            account_id="chequing-id",
+            amount=-1000,
+            category_id="hydro",
+        ),
+        _transaction(
+            "credit-card-income",
+            account_id="credit-card-id",
+            amount=1000,
+            category_id="hydro",
+        ),
+    ]
+
+    preparation = prepare_audit_rows(
+        transactions, categories, _accounts(), _settings()
+    )
+
+    chequing_expense, credit_card_income = preparation.audit_rows
+    assert chequing_expense.transaction_type == "Debit"
+    assert credit_card_income.transaction_type == "Credit"
 
 
 def test_ynab_client_uses_read_only_plan_endpoints() -> None:
@@ -128,14 +159,30 @@ def test_ynab_client_uses_read_only_plan_endpoints() -> None:
                     ]
                 }
             }
+        if url.endswith("/accounts"):
+            return {
+                "data": {
+                    "accounts": [
+                        {
+                            "id": "credit-card-id",
+                            "name": "T-BMO MC",
+                            "type": "creditCard",
+                        }
+                    ]
+                }
+            }
         return {"data": {"transactions": []}}
 
     client = YnabClient("access-token", json_get)
 
     assert client.fetch_categories("budget-id")["hydro"].group_name.endswith("Main")
+    account = client.fetch_accounts("budget-id")["credit-card-id"]
+    assert account.account_name == "T-BMO MC"
+    assert account.account_type == "creditCard"
     assert client.fetch_transactions("budget-id") == []
     assert [url for url, _ in calls] == [
         "https://api.ynab.com/v1/plans/budget-id/categories",
+        "https://api.ynab.com/v1/plans/budget-id/accounts",
         "https://api.ynab.com/v1/plans/budget-id/transactions",
     ]
     assert all(
@@ -158,6 +205,10 @@ def test_run_reports_preflight_without_sheet_changes(tmp_path: Path) -> None:
                 )
             }
 
+        def fetch_accounts(self, plan_id: str) -> dict[str, AccountInfo]:
+            assert plan_id == "budget-id"
+            return _accounts()
+
         def fetch_transactions(self, plan_id: str) -> list[Mapping[str, Any]]:
             assert plan_id == "budget-id"
             return [_transaction("transaction", category_id="hydro")]
@@ -171,6 +222,32 @@ def test_run_reports_preflight_without_sheet_changes(tmp_path: Path) -> None:
     assert result == 0
     assert "Eligible Audit rows: 1" in messages
     assert messages[-1] == "No Google Sheet data was changed."
+
+
+def test_prepare_audit_rows_reports_unknown_and_unsupported_accounts() -> None:
+    categories = {
+        "hydro": CategoryInfo("hydro", "🏠 10 Irene > Main", "Utility > Hydro")
+    }
+    transactions = [
+        _transaction("unknown", account_id="not-in-accounts", category_id="hydro"),
+        _transaction(
+            "unsupported",
+            account_id="loan-id",
+            category_id="hydro",
+        ),
+    ]
+    accounts = {
+        **_accounts(),
+        "loan-id": AccountInfo("loan-id", "Mortgage", "mortgage"),
+    }
+
+    preparation = prepare_audit_rows(transactions, categories, accounts, _settings())
+
+    assert preparation.audit_rows == ()
+    assert preparation.report.validation_issues == (
+        "unknown: unknown account ID not-in-accounts",
+        "unsupported: unsupported account type 'mortgage'",
+    )
 
 
 def test_load_access_token_rejects_an_empty_file(tmp_path: Path) -> None:
@@ -208,6 +285,7 @@ def _transaction(transaction_id: str, **overrides: Any) -> Mapping[str, Any]:
         "cleared": "cleared",
         "approved": True,
         "flag_color": None,
+        "account_id": "credit-card-id",
         "account_name": "Credit Card",
         "payee_name": "Test Payee",
         "category_id": "main-hydro",
@@ -217,6 +295,13 @@ def _transaction(transaction_id: str, **overrides: Any) -> Mapping[str, Any]:
     }
     transaction.update(overrides)
     return transaction
+
+
+def _accounts() -> dict[str, AccountInfo]:
+    return {
+        "chequing-id": AccountInfo("chequing-id", "Property Chequing", "checking"),
+        "credit-card-id": AccountInfo("credit-card-id", "T-BMO MC", "creditCard"),
+    }
 
 
 def _fake_client(token: str, client: Any) -> Any:
