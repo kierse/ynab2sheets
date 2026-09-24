@@ -146,12 +146,12 @@ ynab2sheets intake \
 
 Remote renames use Drive batch requests.
 
-## Read-only YNAB sync preflight
+## YNAB sync and Audit tab
 
-`ynab2sheets sync` now reads and validates rental transactions from YNAB. It
-does not read or modify Google Sheets yet. Put your YNAB personal access token
-as the only text in the file configured by `ynab.access_token_path`, outside
-this repository.
+`ynab2sheets sync` reads and validates rental transactions from YNAB. By
+default it previews the number of rows that would be written; it does not
+change Google Sheets. Put your YNAB personal access token as the only text in
+the file configured by `ynab.access_token_path`, outside this repository.
 
 The `ynab` configuration also selects the rental budget, rental category-group
 prefix, and two distinct flag colors:
@@ -165,7 +165,7 @@ ignore_flag = "red"
 squash_split_flag = "blue"
 ```
 
-Run the preflight with:
+Run a preflight with:
 
 ```sh
 ynab2sheets sync
@@ -180,8 +180,20 @@ without guessing. It expands splits into prospective Audit rows, excludes the
 Ignore flag and transfers, and reports category-convention problems without
 guessing. Category names may be either `Type 1` or `Type 1 > Type 2` with an
 optional third schedule segment. A split with the Squash flag is marked for
-later consolidation in the Accountant View; no sheet data is written in this
-phase.
+later consolidation in the Accountant View.
+
+Add `--apply` to create or fully rebuild the tool-owned `Audit` tab. The tab
+contains only raw YNAB-derived data and is intentionally replaced on every
+applied sync; no human-maintained data belongs there. The initial applied sync
+may ask you to reauthorize Google Sheets access because it now needs permission
+to write the Audit tab.
+
+```sh
+ynab2sheets sync --apply
+```
+
+`sync` does not yet create an Accountant View, Annotations tab, or receipt
+links.
 
 ## Commands
 
@@ -191,5 +203,5 @@ All operations use the single `ynab2sheets` entry point:
 ynab2sheets rename ...  Preview or apply receipt filename changes.
 ynab2sheets intake ...  Interactively prepare receipts in a Drive intake folder.
 ynab2sheets upload ...  Prepare and upload local receipts to that folder.
-ynab2sheets sync        Read and validate YNAB data; no Sheet writes yet.
+ynab2sheets sync        Preview or rebuild the raw YNAB Audit tab.
 ```

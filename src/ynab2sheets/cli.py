@@ -51,7 +51,7 @@ def build_parser() -> argparse.ArgumentParser:
     upload_parser.set_defaults(handler=upload.run)
 
     sync_parser = subcommands.add_parser(
-        "sync", help="Read and validate YNAB data without Sheet writes."
+        "sync", help="Preview or rebuild the raw YNAB Audit tab."
     )
     sync.add_arguments(sync_parser)
     sync_parser.set_defaults(handler=sync.run)

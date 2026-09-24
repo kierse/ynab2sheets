@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     from googleapiclient.discovery import Resource
 
 DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
-SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets.readonly"
+SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets"
 GOOGLE_SCOPES = [DRIVE_SCOPE, SHEETS_SCOPE]
 MAX_DRIVE_REQUEST_ATTEMPTS = 4
 MAX_RETRY_DELAY_SECONDS = 8

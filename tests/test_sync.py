@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import argparse
 from datetime import date
 from decimal import Decimal
@@ -8,12 +10,16 @@ import pytest
 
 from ynab2sheets.config import AppConfig
 from ynab2sheets.sync import (
+    AUDIT_HEADERS,
     AccountInfo,
     CategoryInfo,
     YnabApiError,
     YnabClient,
+    add_arguments,
+    audit_sheet_values,
     load_access_token,
     prepare_audit_rows,
+    rebuild_audit_sheet,
     run,
 )
 
@@ -143,6 +149,35 @@ def test_prepare_audit_rows_derives_transaction_type_from_account_type() -> None
     assert credit_card_income.transaction_type == "Credit"
 
 
+def test_prepare_audit_rows_ignores_non_rental_mortgage_activity() -> None:
+    categories = {
+        "personal": CategoryInfo("personal", "Personal", "Food > Groceries")
+    }
+    accounts = {
+        **_accounts(),
+        "mortgage-id": AccountInfo("mortgage-id", "Mortgage", "mortgage"),
+    }
+
+    preparation = prepare_audit_rows(
+        [_transaction("mortgage", account_id="mortgage-id", category_id="personal")],
+        categories,
+        accounts,
+        _settings(),
+    )
+
+    assert preparation.audit_rows == ()
+    assert preparation.report.skipped_non_rental == 1
+    assert preparation.report.validation_issues == ()
+
+
+def test_sync_arguments_default_to_preview() -> None:
+    parser = argparse.ArgumentParser()
+    add_arguments(parser)
+
+    assert parser.parse_args([]).apply is False
+    assert parser.parse_args(["--apply"]).apply is True
+
+
 def test_ynab_client_uses_read_only_plan_endpoints() -> None:
     calls: list[tuple[str, Mapping[str, str]]] = []
 
@@ -217,11 +252,142 @@ def test_run_reports_preflight_without_sheet_changes(tmp_path: Path) -> None:
         argparse.Namespace(settings=settings),
         writer=messages.append,
         client_factory=lambda token: _fake_client(token, FakeClient()),
+        google_services_factory=_unexpected_google_services,
     )
 
     assert result == 0
     assert "Eligible Audit rows: 1" in messages
-    assert messages[-1] == "No Google Sheet data was changed."
+    assert messages[-1] == (
+        "Would rebuild 'Audit' with 1 Audit rows. Add --apply to write it."
+    )
+
+
+def test_run_apply_rebuilds_the_audit_tab(tmp_path: Path) -> None:
+    token_path = tmp_path / "ynab-token.txt"
+    token_path.write_text("test-token\n", encoding="utf-8")
+    settings = _settings(ynab_access_token_path=token_path)
+    messages: list[str] = []
+    google_calls: list[tuple[Path, Path]] = []
+    audit_calls: list[tuple[Any, str, str, tuple[Any, ...]]] = []
+
+    class FakeClient:
+        def fetch_categories(self, plan_id: str) -> dict[str, CategoryInfo]:
+            assert plan_id == "budget-id"
+            return {
+                "hydro": CategoryInfo(
+                    "hydro", "🏠 10 Irene > Main", "Utility > Hydro"
+                )
+            }
+
+        def fetch_accounts(self, plan_id: str) -> dict[str, AccountInfo]:
+            assert plan_id == "budget-id"
+            return _accounts()
+
+        def fetch_transactions(self, plan_id: str) -> list[Mapping[str, Any]]:
+            assert plan_id == "budget-id"
+            return [_transaction("transaction", category_id="hydro")]
+
+    sheets_service = object()
+
+    result = run(
+        argparse.Namespace(settings=settings, apply=True),
+        writer=messages.append,
+        client_factory=lambda token: _fake_client(token, FakeClient()),
+        google_services_factory=lambda credentials, token: _google_services(
+            credentials, token, google_calls, sheets_service
+        ),
+        audit_sheet_writer=lambda service, spreadsheet, sheet, rows: audit_calls.append(
+            (service, spreadsheet, sheet, tuple(rows))
+        ),
+    )
+
+    assert result == 0
+    assert google_calls == [(Path("client.json"), Path("token.json"))]
+    assert audit_calls[0][:3] == (sheets_service, "spreadsheet-id", "Audit")
+    assert audit_calls[0][3][0].source_id == "transaction"
+    assert messages[-1] == "Rebuilt 'Audit' with 1 Audit rows."
+
+
+def test_audit_sheet_values_preserve_raw_ynab_audit_data() -> None:
+    categories = {
+        "hydro": CategoryInfo("hydro", "🏠 10 Irene > Main", "Utility > Hydro")
+    }
+    preparation = prepare_audit_rows(
+        [_transaction("transaction", category_id="hydro")],
+        categories,
+        _accounts(),
+        _settings(),
+    )
+
+    values = audit_sheet_values(preparation.audit_rows)
+
+    assert values[0] == list(AUDIT_HEADERS)
+    assert values[1] == [
+        "transaction",
+        "transaction",
+        "2026-09-22",
+        "Main",
+        "Test Payee",
+        "Credit",
+        "T-BMO MC",
+        "creditCard",
+        "Utility",
+        "Hydro",
+        -1.0,
+        "Parent memo",
+        "🏠 10 Irene > Main",
+        "Utility > Hydro",
+        "cleared",
+        "",
+        False,
+        False,
+    ]
+
+
+def test_rebuild_audit_sheet_creates_the_missing_tab_and_replaces_values() -> None:
+    service = _FakeSheetsService(existing_sheet_names=[])
+
+    rebuild_audit_sheet(service, "spreadsheet-id", "Audit", ())
+
+    assert service.get_requests == [
+        {
+            "spreadsheetId": "spreadsheet-id",
+            "fields": "sheets(properties(title))",
+        }
+    ]
+    assert service.batch_update_requests == [
+        {
+            "spreadsheetId": "spreadsheet-id",
+            "body": {
+                "requests": [{"addSheet": {"properties": {"title": "Audit"}}}]
+            },
+        }
+    ]
+    assert service.clear_requests == [
+        {
+            "spreadsheetId": "spreadsheet-id",
+            "range": "'Audit'",
+            "body": {},
+        }
+    ]
+    assert service.update_requests == [
+        {
+            "spreadsheetId": "spreadsheet-id",
+            "range": "'Audit'!A1",
+            "valueInputOption": "RAW",
+            "body": {"majorDimension": "ROWS", "values": [list(AUDIT_HEADERS)]},
+        }
+    ]
+
+
+def test_rebuild_audit_sheet_reuses_an_existing_audit_tab() -> None:
+    service = _FakeSheetsService(existing_sheet_names=["Ledger", "Audit"])
+
+    rebuild_audit_sheet(service, "spreadsheet-id", "Audit", ())
+
+    assert service.batch_update_requests == []
+    assert len(service.clear_requests) == 1
+    assert len(service.update_requests) == 1
 
 
 def test_prepare_audit_rows_reports_unknown_and_unsupported_accounts() -> None:
@@ -302,6 +468,66 @@ def _accounts() -> dict[str, AccountInfo]:
         "chequing-id": AccountInfo("chequing-id", "Property Chequing", "checking"),
         "credit-card-id": AccountInfo("credit-card-id", "T-BMO MC", "creditCard"),
     }
+
+
+def _unexpected_google_services(_: Path, __: Path) -> tuple[Any, Any]:
+    raise AssertionError("Google services should not be requested for a dry run.")
+
+
+def _google_services(
+    credentials_path: Path,
+    token_path: Path,
+    calls: list[tuple[Path, Path]],
+    sheets_service: Any,
+) -> tuple[Any, Any]:
+    calls.append((credentials_path, token_path))
+    return object(), sheets_service
+
+
+class _FakeRequest:
+    def __init__(self, response: Mapping[str, Any] | None = None):
+        self._response = response or {}
+
+    def execute(self) -> Mapping[str, Any]:
+        return self._response
+
+
+class _FakeSheetsService:
+    def __init__(self, existing_sheet_names: list[str]):
+        self._existing_sheet_names = existing_sheet_names
+        self.get_requests: list[Mapping[str, Any]] = []
+        self.batch_update_requests: list[Mapping[str, Any]] = []
+        self.clear_requests: list[Mapping[str, Any]] = []
+        self.update_requests: list[Mapping[str, Any]] = []
+
+    def spreadsheets(self) -> _FakeSheetsService:
+        return self
+
+    def get(self, **kwargs: Any) -> _FakeRequest:
+        self.get_requests.append(kwargs)
+        return _FakeRequest(
+            {
+                "sheets": [
+                    {"properties": {"title": name}}
+                    for name in self._existing_sheet_names
+                ]
+            }
+        )
+
+    def batchUpdate(self, **kwargs: Any) -> _FakeRequest:
+        self.batch_update_requests.append(kwargs)
+        return _FakeRequest()
+
+    def values(self) -> _FakeSheetsService:
+        return self
+
+    def clear(self, **kwargs: Any) -> _FakeRequest:
+        self.clear_requests.append(kwargs)
+        return _FakeRequest()
+
+    def update(self, **kwargs: Any) -> _FakeRequest:
+        self.update_requests.append(kwargs)
+        return _FakeRequest()
 
 
 def _fake_client(token: str, client: Any) -> Any:
