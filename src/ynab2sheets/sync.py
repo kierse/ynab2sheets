@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import argparse
 import json
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -136,7 +137,7 @@ def load_access_token(path: Path) -> str:
 def _default_json_get(url: str, headers: Mapping[str, str]) -> JsonResponse:
     request = Request(url, headers=dict(headers), method="GET")
     try:
-        with urlopen(request, timeout=30) as response:  # noqa: S310
+        with urlopen(request, timeout=30) as response:
             payload = json.load(response)
     except HTTPError as error:
         raise YnabApiError(f"YNAB API returned HTTP {error.code}.") from error

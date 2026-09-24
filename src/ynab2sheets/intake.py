@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import argparse
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any
 
 from ynab2sheets.config import AppConfig
 from ynab2sheets.rename_receipts import (
@@ -111,8 +112,9 @@ def parse_receipt_filename(filename: str) -> ReceiptParts:
 
 def format_receipt_filename(parts: ReceiptParts) -> str:
     """Create the standard filename after all required fields are validated."""
-    return " - ".join(
-        (parts.receipt_date, parts.payee, parts.cost, parts.description)
+    return (
+        f"{parts.receipt_date} - {parts.payee} - {parts.cost} - "
+        f"{parts.description}"
     )
 
 
@@ -205,7 +207,7 @@ def list_intake_files(service: Resource, folder_id: str) -> list[IntakeItem]:
     page_token: str | None = None
     while True:
         response = execute_with_retry(
-            lambda: service.files()
+            lambda page_token=page_token: service.files()
             .list(
                 q=f"'{folder_id}' in parents and trashed = false",
                 fields="nextPageToken,files(id,name,mimeType)",

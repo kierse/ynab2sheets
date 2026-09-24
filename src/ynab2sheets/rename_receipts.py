@@ -12,10 +12,11 @@ import re
 import socket
 import time
 from collections import defaultdict, deque
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Collection, Iterable, Mapping
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
@@ -136,7 +137,7 @@ def make_renamed_filename(prefix: str, existing_filename: str) -> str:
 
 def excel_serial_to_date(value: str) -> date:
     """Convert an Excel serial date (1900 date system) to a calendar date."""
-    return (datetime(1899, 12, 30) + timedelta(days=float(value))).date()
+    return date(1899, 12, 30) + timedelta(days=float(value))
 
 
 def read_xlsx_sheet(path: Path, sheet_name: str) -> list[dict[str, str]]:
@@ -451,7 +452,7 @@ def list_files_in_folder_tree(service: Resource, folder_id: str) -> dict[str, st
         page_token: str | None = None
         while True:
             response = execute_with_retry(
-                lambda: service.files()
+                lambda current_folder_id=current_folder_id, page_token=page_token: service.files()
                 .list(
                     q=f"'{current_folder_id}' in parents and trashed = false",
                     fields="nextPageToken,files(id,name,mimeType)",
@@ -494,7 +495,10 @@ def apply_rename_batches(
         outcomes: dict[str, Exception | None] = {}
 
         def callback(
-            request_id: str, response: Any, exception: Exception | None
+            request_id: str,
+            response: Any,
+            exception: Exception | None,
+            outcomes: dict[str, Exception | None] = outcomes,
         ) -> None:
             del response
             outcomes[request_id] = exception
@@ -518,7 +522,7 @@ def apply_rename_batches(
                 batch.execute,
                 f"Submitting Drive rename batch {batch_number}",
             )
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - report any batch failure per file.
             for update in update_batch:
                 failures += 1
                 print(
@@ -538,7 +542,7 @@ def apply_rename_batches(
             if is_transient_drive_error(error):
                 try:
                     request_executor(
-                        lambda: service.files()
+                        lambda update=update: service.files()
                         .update(
                             fileId=update.file_id,
                             body={"name": update.new_name},
@@ -549,7 +553,7 @@ def apply_rename_batches(
                     )
                     changed += 1
                     continue
-                except Exception as retry_error:
+                except Exception as retry_error:  # noqa: BLE001 - report the retry failure.
                     error = retry_error
             failures += 1
             print(

@@ -7,8 +7,8 @@ import logging
 from collections.abc import Callable
 from pathlib import Path
 
-from ynab2sheets.config import DEFAULT_CONFIG_PATH, ConfigError, load_config
 from ynab2sheets import intake, rename_receipts, sync, upload
+from ynab2sheets.config import DEFAULT_CONFIG_PATH, ConfigError, load_config
 
 CommandHandler = Callable[[argparse.Namespace], int]
 

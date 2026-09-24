@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from ynab2sheets.config import AppConfig
 from ynab2sheets.intake import (
+    InputReader,
     IntakeAborted,
     IntakeItem,
     IntakePlan,
-    InputReader,
     ServiceFactory,
     Writer,
     collect_intake_plans,
@@ -105,7 +106,7 @@ def run(
     for plan in plans:
         try:
             uploader(drive_service, plan, settings.intake_folder_id)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - continue processing other receipts.
             failed += 1
             writer(
                 f"FAILED UPLOAD: {plan.item.filename} "
@@ -121,7 +122,7 @@ def run(
             if local_path is None:
                 raise RuntimeError("Upload plan has no local file path.")
             trash_mover(local_path)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - upload already succeeded; report cleanup failure.
             failed += 1
             writer(
                 f"FAILED TO TRASH: {plan.item.filename} "
