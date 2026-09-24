@@ -28,6 +28,11 @@ class AppConfig:
     ledger_sheet: str
     intake_folder_id: str
     receipt_folder_ids: Mapping[str, str]
+    ynab_access_token_path: Path
+    ynab_budget_id: str
+    ynab_category_group_prefix: str
+    ynab_ignore_flag: str
+    ynab_squash_split_flag: str
 
     def receipt_folder_id(self, year: int) -> str | None:
         """Return the configured receipt folder ID for a calendar year."""
@@ -76,12 +81,17 @@ def load_config(path: Path) -> AppConfig:
     ledger = _table(data, "ledger")
     drive = _table(data, "drive")
     receipts = _table(data, "receipts")
+    ynab = _table(data, "ynab")
     folder_ids = receipts.get("year_folders", {})
     if not isinstance(folder_ids, dict) or not folder_ids or any(
         not isinstance(year, str) or not isinstance(folder_id, str) or not folder_id
         for year, folder_id in folder_ids.items()
     ):
         raise ConfigError("receipts.year_folders must map year strings to folder IDs.")
+    ignore_flag = _required_flag(ynab, "ignore_flag")
+    squash_split_flag = _required_flag(ynab, "squash_split_flag")
+    if ignore_flag == squash_split_flag:
+        raise ConfigError("ynab.ignore_flag and ynab.squash_split_flag must differ.")
 
     return AppConfig(
         credentials_path=Path(
@@ -92,5 +102,22 @@ def load_config(path: Path) -> AppConfig:
         ledger_sheet=_required_string(ledger, "sheet", "ledger"),
         intake_folder_id=_required_string(drive, "intake_folder_id", "drive"),
         receipt_folder_ids=folder_ids,
+        ynab_access_token_path=Path(
+            _required_string(ynab, "access_token_path", "ynab")
+        ).expanduser(),
+        ynab_budget_id=_required_string(ynab, "budget_id", "ynab"),
+        ynab_category_group_prefix=_required_string(
+            ynab, "category_group_prefix", "ynab"
+        ),
+        ynab_ignore_flag=ignore_flag,
+        ynab_squash_split_flag=squash_split_flag,
     )
 
+
+def _required_flag(table: Mapping[str, Any], key: str) -> str:
+    value = _required_string(table, key, "ynab")
+    valid_flags = {"red", "orange", "yellow", "green", "blue", "purple"}
+    if value not in valid_flags:
+        allowed_values = ", ".join(sorted(valid_flags))
+        raise ConfigError(f"ynab.{key} must be one of: {allowed_values}.")
+    return value

@@ -43,8 +43,8 @@ YYYY-MM-DD - Payee - 123.45 - existing description.pdf
    cp config.example.toml ~/.ynab2sheets/config.toml
    ```
 
-   The config contains paths and Google IDs, not the OAuth client JSON or
-   token contents. It maps each receipt year to its Drive parent folder.
+   The config contains paths and Google/YNAB IDs, not OAuth or YNAB token
+   contents. It maps each receipt year to its Drive parent folder.
    Use `--config /another/path/config.toml` before the subcommand when you
    need a different configuration file.
 
@@ -146,6 +146,40 @@ ynab2sheets intake \
 
 Remote renames use Drive batch requests.
 
+## Read-only YNAB sync preflight
+
+`ynab2sheets sync` now reads and validates rental transactions from YNAB. It
+does not read or modify Google Sheets yet. Put your YNAB personal access token
+as the only text in the file configured by `ynab.access_token_path`, outside
+this repository.
+
+The `ynab` configuration also selects the rental budget, rental category-group
+prefix, and two distinct flag colors:
+
+```toml
+[ynab]
+access_token_path = "/path/to/ynab-access-token.txt"
+budget_id = "your-rental-budget-id"
+category_group_prefix = "🏠 10 Irene > "
+ignore_flag = "red"
+squash_split_flag = "blue"
+```
+
+Run the preflight with:
+
+```sh
+ynab2sheets sync
+```
+
+It fetches YNAB categories and non-pending transactions, then keeps only
+approved, cleared or reconciled entries in a category group beginning with the
+configured prefix. It expands splits into prospective Audit rows, excludes the
+Ignore flag and transfers, and reports category-convention problems without
+guessing. Category names may be either `Type 1` or `Type 1 > Type 2` with an
+optional third schedule segment. A split with the Squash flag is marked for
+later consolidation in the Accountant View; no sheet data is written in this
+phase.
+
 ## Commands
 
 All operations use the single `ynab2sheets` entry point:
@@ -154,8 +188,5 @@ All operations use the single `ynab2sheets` entry point:
 ynab2sheets rename ...  Preview or apply receipt filename changes.
 ynab2sheets intake ...  Interactively prepare receipts in a Drive intake folder.
 ynab2sheets upload ...  Prepare and upload local receipts to that folder.
-ynab2sheets sync        Reserved for the future YNAB-to-Sheets sync.
+ynab2sheets sync        Read and validate YNAB data; no Sheet writes yet.
 ```
-
-`sync` is intentionally registered but not implemented. Its data mapping and
-update rules will be designed before it can change YNAB or Google Sheets data.

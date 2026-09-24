@@ -1,0 +1,382 @@
+"""Read and validate rental transactions from the YNAB API.
+
+This first sync phase deliberately performs no Google Sheets writes.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any, Callable, Mapping
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+from ynab2sheets.config import AppConfig
+
+API_BASE_URL = "https://api.ynab.com/v1"
+CLEARED_STATUSES = frozenset({"cleared", "reconciled"})
+JsonResponse = Mapping[str, Any]
+JsonGetter = Callable[[str, Mapping[str, str]], JsonResponse]
+Writer = Callable[[str], None]
+ClientFactory = Callable[[str], "YnabClient"]
+
+
+class YnabApiError(RuntimeError):
+    """A response or connectivity problem while reading YNAB data."""
+
+
+@dataclass(frozen=True)
+class CategoryInfo:
+    """Category metadata needed to classify a YNAB transaction."""
+
+    category_id: str
+    group_name: str
+    category_name: str
+
+
+@dataclass(frozen=True)
+class AuditRow:
+    """One eligible YNAB transaction or subtransaction for a future Audit tab."""
+
+    source_id: str
+    parent_transaction_id: str
+    transaction_date: date
+    unit: str
+    payee: str
+    direction: str
+    type_1: str
+    type_2: str
+    amount: Decimal
+    memo: str
+    account_name: str
+    category_group_name: str
+    category_name: str
+    cleared: str
+    flag_color: str | None
+    is_split: bool
+    squash_split: bool
+
+
+@dataclass(frozen=True)
+class SyncReport:
+    """Counts and validation problems from a read-only YNAB sync preflight."""
+
+    transactions_retrieved: int
+    audit_rows: int
+    skipped_deleted: int
+    skipped_unapproved: int
+    skipped_uncleared: int
+    skipped_ignored: int
+    skipped_transfers: int
+    skipped_non_rental: int
+    skipped_uncategorized: int
+    validation_issues: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class SyncPreparation:
+    """The future Audit rows and report resulting from one YNAB read."""
+
+    audit_rows: tuple[AuditRow, ...]
+    report: SyncReport
+
+
+def load_access_token(path: Path) -> str:
+    """Read a non-empty YNAB personal access token from a local file."""
+    try:
+        token = path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError as error:
+        raise YnabApiError(f"YNAB access token file not found: {path}") from error
+    if not token:
+        raise YnabApiError(f"YNAB access token file is empty: {path}")
+    return token
+
+
+def _default_json_get(url: str, headers: Mapping[str, str]) -> JsonResponse:
+    request = Request(url, headers=dict(headers), method="GET")
+    try:
+        with urlopen(request, timeout=30) as response:  # noqa: S310
+            payload = json.load(response)
+    except HTTPError as error:
+        raise YnabApiError(f"YNAB API returned HTTP {error.code}.") from error
+    except URLError as error:
+        raise YnabApiError(f"Could not reach the YNAB API: {error.reason}") from error
+    except json.JSONDecodeError as error:
+        raise YnabApiError("YNAB API returned invalid JSON.") from error
+    if not isinstance(payload, dict):
+        raise YnabApiError("YNAB API returned an unexpected response.")
+    return payload
+
+
+class YnabClient:
+    """Small read-only client for YNAB's v1 API."""
+
+    def __init__(self, access_token: str, json_get: JsonGetter = _default_json_get):
+        self._headers = {"Authorization": f"Bearer {access_token}"}
+        self._json_get = json_get
+
+    def fetch_categories(self, plan_id: str) -> dict[str, CategoryInfo]:
+        """Return every category keyed by ID, including archived categories."""
+        data = self._get_data(f"plans/{plan_id}/categories")
+        groups = _mapping_list(data, "category_groups", "categories response")
+        categories: dict[str, CategoryInfo] = {}
+        for group in groups:
+            group_name = _required_text(group, "name", "category group")
+            for category in _mapping_list(group, "categories", "category group"):
+                category_id = _required_text(category, "id", "category")
+                categories[category_id] = CategoryInfo(
+                    category_id=category_id,
+                    group_name=group_name,
+                    category_name=_required_text(category, "name", "category"),
+                )
+        return categories
+
+    def fetch_transactions(self, plan_id: str) -> list[Mapping[str, Any]]:
+        """Return all non-pending transactions for the configured YNAB plan."""
+        data = self._get_data(f"plans/{plan_id}/transactions")
+        return _mapping_list(data, "transactions", "transactions response")
+
+    def _get_data(self, path: str) -> Mapping[str, Any]:
+        payload = self._json_get(f"{API_BASE_URL}/{path}", self._headers)
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            raise YnabApiError("YNAB API response did not contain a data object.")
+        return data
+
+
+def _mapping_list(
+    value: Mapping[str, Any], key: str, context: str
+) -> list[Mapping[str, Any]]:
+    items = value.get(key)
+    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+        raise YnabApiError(f"YNAB {context} did not contain a valid {key} list.")
+    return items
+
+
+def _required_text(value: Mapping[str, Any], key: str, context: str) -> str:
+    text = value.get(key)
+    if not isinstance(text, str) or not text:
+        raise YnabApiError(f"YNAB {context} did not contain a valid {key}.")
+    return text
+
+
+def _parse_unit(group_name: str, prefix: str) -> str | None:
+    if not group_name.startswith(prefix):
+        return None
+    suffix = group_name.removeprefix(prefix)
+    if suffix == "Main":
+        return "Main"
+    if suffix in {"Unit 01", "Unit 02", "Unit 03", "Unit 04"}:
+        return suffix[-2:]
+    return ""
+
+
+def _parse_category(category_name: str) -> tuple[str, str] | None:
+    parts = [part.strip() for part in category_name.split(">")]
+    if not parts[0] or (len(parts) > 1 and not parts[1]):
+        return None
+    return parts[0], parts[1] if len(parts) > 1 else ""
+
+
+def _milliunits_to_decimal(value: Any) -> Decimal | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        return Decimal(str(value)) / Decimal(1000)
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def _parse_date(transaction: Mapping[str, Any]) -> date | None:
+    value = transaction.get("date")
+    if not isinstance(value, str):
+        return None
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def _text(value: Any) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _flag(value: Any) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def prepare_audit_rows(
+    transactions: list[Mapping[str, Any]],
+    categories: Mapping[str, CategoryInfo],
+    settings: AppConfig,
+) -> SyncPreparation:
+    """Filter and normalize YNAB data into future Audit rows without writing it."""
+    rows: list[AuditRow] = []
+    issues: list[str] = []
+    skipped = {
+        "deleted": 0,
+        "unapproved": 0,
+        "uncleared": 0,
+        "ignored": 0,
+        "transfers": 0,
+        "non_rental": 0,
+        "uncategorized": 0,
+    }
+
+    for transaction in transactions:
+        if transaction.get("deleted") is True:
+            skipped["deleted"] += 1
+            continue
+        if transaction.get("approved") is not True:
+            skipped["unapproved"] += 1
+            continue
+        cleared = transaction.get("cleared")
+        if cleared not in CLEARED_STATUSES:
+            skipped["uncleared"] += 1
+            continue
+        if transaction.get("flag_color") == settings.ynab_ignore_flag:
+            skipped["ignored"] += 1
+            continue
+        if transaction.get("transfer_account_id") is not None:
+            skipped["transfers"] += 1
+            continue
+
+        transaction_id = _required_text(transaction, "id", "transaction")
+        transaction_date = _parse_date(transaction)
+        if transaction_date is None:
+            issues.append(f"{transaction_id}: invalid transaction date")
+            continue
+        subtransactions = transaction.get("subtransactions") or []
+        if not isinstance(subtransactions, list) or not all(
+            isinstance(item, dict) for item in subtransactions
+        ):
+            raise YnabApiError(
+                f"YNAB transaction {transaction_id} did not contain valid "
+                "subtransactions."
+            )
+        is_split = bool(subtransactions)
+        entries = subtransactions or [transaction]
+
+        for entry in entries:
+            if entry.get("deleted") is True:
+                skipped["deleted"] += 1
+                continue
+            if entry.get("transfer_account_id") is not None:
+                skipped["transfers"] += 1
+                continue
+            category_id = entry.get("category_id")
+            if not isinstance(category_id, str) or not category_id:
+                skipped["uncategorized"] += 1
+                continue
+            category = categories.get(category_id)
+            if category is None:
+                issues.append(f"{transaction_id}: unknown category ID {category_id}")
+                continue
+            unit = _parse_unit(
+                category.group_name, settings.ynab_category_group_prefix
+            )
+            if unit is None:
+                skipped["non_rental"] += 1
+                continue
+            if not unit:
+                issues.append(
+                    f"{transaction_id}: invalid rental group {category.group_name!r}"
+                )
+                continue
+            category_types = _parse_category(category.category_name)
+            if category_types is None:
+                issues.append(
+                    f"{transaction_id}: invalid category {category.category_name!r}"
+                )
+                continue
+            amount = _milliunits_to_decimal(entry.get("amount"))
+            if amount is None:
+                issues.append(f"{transaction_id}: invalid amount")
+                continue
+            source_id = _required_text(entry, "id", "transaction entry")
+            payee = _text(entry.get("payee_name")) or _text(
+                transaction.get("payee_name")
+            )
+            memo = _text(entry.get("memo"))
+            if entry.get("memo") is None:
+                memo = _text(transaction.get("memo"))
+            type_1, type_2 = category_types
+            flag_color = _flag(transaction.get("flag_color"))
+            rows.append(
+                AuditRow(
+                    source_id=source_id,
+                    parent_transaction_id=transaction_id,
+                    transaction_date=transaction_date,
+                    unit=unit,
+                    payee=payee,
+                    direction="Debit" if amount >= 0 else "Credit",
+                    type_1=type_1,
+                    type_2=type_2,
+                    amount=amount,
+                    memo=memo,
+                    account_name=_text(transaction.get("account_name")),
+                    category_group_name=category.group_name,
+                    category_name=category.category_name,
+                    cleared=cleared,
+                    flag_color=flag_color,
+                    is_split=is_split,
+                    squash_split=(
+                        is_split and flag_color == settings.ynab_squash_split_flag
+                    ),
+                )
+            )
+
+    report = SyncReport(
+        transactions_retrieved=len(transactions),
+        audit_rows=len(rows),
+        skipped_deleted=skipped["deleted"],
+        skipped_unapproved=skipped["unapproved"],
+        skipped_uncleared=skipped["uncleared"],
+        skipped_ignored=skipped["ignored"],
+        skipped_transfers=skipped["transfers"],
+        skipped_non_rental=skipped["non_rental"],
+        skipped_uncategorized=skipped["uncategorized"],
+        validation_issues=tuple(issues),
+    )
+    return SyncPreparation(audit_rows=tuple(rows), report=report)
+
+
+def add_arguments(_: argparse.ArgumentParser) -> None:
+    """Register the first read-only ``sync`` command without extra arguments."""
+
+
+def run(
+    args: argparse.Namespace,
+    writer: Writer = print,
+    client_factory: ClientFactory = YnabClient,
+) -> int:
+    """Fetch and validate YNAB data without changing any Google Sheet."""
+    settings: AppConfig = args.settings
+    client = client_factory(load_access_token(settings.ynab_access_token_path))
+    categories = client.fetch_categories(settings.ynab_budget_id)
+    transactions = client.fetch_transactions(settings.ynab_budget_id)
+    preparation = prepare_audit_rows(transactions, categories, settings)
+    _write_report(preparation.report, writer)
+    writer("No Google Sheet data was changed.")
+    return 0
+
+
+def _write_report(report: SyncReport, writer: Writer) -> None:
+    writer("Read-only YNAB sync preflight")
+    writer(f"Transactions retrieved: {report.transactions_retrieved}")
+    writer(f"Eligible Audit rows: {report.audit_rows}")
+    writer(f"Skipped deleted: {report.skipped_deleted}")
+    writer(f"Skipped unapproved: {report.skipped_unapproved}")
+    writer(f"Skipped uncleared: {report.skipped_uncleared}")
+    writer(f"Skipped ignored flag: {report.skipped_ignored}")
+    writer(f"Skipped transfers: {report.skipped_transfers}")
+    writer(f"Skipped non-rental categories: {report.skipped_non_rental}")
+    writer(f"Skipped uncategorized: {report.skipped_uncategorized}")
+    if report.validation_issues:
+        writer("Category validation issues:")
+        for issue in report.validation_issues:
+            writer(f"- {issue}")

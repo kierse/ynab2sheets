@@ -49,11 +49,11 @@ def test_config_path_is_available_at_the_top_level() -> None:
     assert args.config == Path("/tmp/ynab2sheets.toml")
 
 
-def test_sync_reports_that_it_is_not_implemented(
+def test_sync_is_available_as_a_subcommand(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     with pytest.raises(SystemExit) as exit_status:
-        main(["sync"])
+        main(["sync", "--help"])
 
-    assert exit_status.value.code == 2
-    assert "not implemented" in capsys.readouterr().out
+    assert exit_status.value.code == 0
+    assert "usage: ynab2sheets sync" in capsys.readouterr().out

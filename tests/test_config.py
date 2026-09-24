@@ -22,6 +22,13 @@ intake_folder_id = "intake-folder-id"
 
 [receipts.year_folders]
 "2026" = "receipts-folder-id"
+
+[ynab]
+access_token_path = "/secure/ynab-token.txt"
+budget_id = "budget-id"
+category_group_prefix = "🏠 10 Irene > "
+ignore_flag = "red"
+squash_split_flag = "blue"
 """.strip(),
         encoding="utf-8",
     )
@@ -34,6 +41,8 @@ intake_folder_id = "intake-folder-id"
     assert config.ledger_sheet == "Ledger"
     assert config.intake_folder_id == "intake-folder-id"
     assert config.receipt_folder_id(2026) == "receipts-folder-id"
+    assert config.ynab_access_token_path == Path("/secure/ynab-token.txt")
+    assert config.ynab_budget_id == "budget-id"
 
 
 def test_load_config_explains_a_missing_file(tmp_path: Path) -> None:
@@ -57,10 +66,16 @@ intake_folder_id = "intake-folder-id"
 
 [receipts.year_folders]
 "2026" = "receipts-folder-id"
+
+[ynab]
+access_token_path = "ynab-token.txt"
+budget_id = "budget-id"
+category_group_prefix = "🏠 10 Irene > "
+ignore_flag = "red"
+squash_split_flag = "blue"
 """.strip(),
         encoding="utf-8",
     )
 
     with pytest.raises(ConfigError, match="google.token_path is required"):
         load_config(config_path)
-

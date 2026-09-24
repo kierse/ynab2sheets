@@ -13,6 +13,11 @@ TEST_CONFIG = AppConfig(
     ledger_sheet="Ledger",
     intake_folder_id="intake-folder-id",
     receipt_folder_ids={"2026": "receipts-folder-id"},
+    ynab_access_token_path=Path("ynab-token.txt"),
+    ynab_budget_id="budget-id",
+    ynab_category_group_prefix="🏠 10 Irene > ",
+    ynab_ignore_flag="red",
+    ynab_squash_split_flag="blue",
 )
 
 

@@ -15,3 +15,11 @@ intake_folder_id = "your-awaiting-import-folder-id"
 
 [receipts.year_folders]
 "2026" = "your-2026-receipts-folder-id"
+
+[ynab]
+# YNAB calls these plans in its API, although they appear as budgets in the app.
+access_token_path = "/path/to/ynab-access-token.txt"
+budget_id = "your-rental-budget-id"
+category_group_prefix = "🏠 10 Irene > "
+ignore_flag = "red"
+squash_split_flag = "blue"
