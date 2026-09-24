@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -11,15 +11,23 @@ import pytest
 
 from ynab2sheets.config import AppConfig
 from ynab2sheets.sync import (
+    ACCOUNTANT_VIEW_HEADERS,
+    ANNOTATIONS_HEADERS,
     AUDIT_HEADERS,
     AccountInfo,
+    Annotation,
+    AuditRow,
     CategoryInfo,
     YnabApiError,
     YnabClient,
+    accountant_view_values,
     add_arguments,
     audit_sheet_values,
+    build_annotations,
     load_access_token,
+    prepare_accountant_rows,
     prepare_audit_rows,
+    read_annotations_sheet,
     rebuild_audit_sheet,
     run,
 )
@@ -259,17 +267,21 @@ def test_run_reports_preflight_without_sheet_changes(tmp_path: Path) -> None:
     assert result == 0
     assert "Eligible Audit rows: 1" in messages
     assert messages[-1] == (
-        "Would rebuild 'Audit' with 1 Audit rows. Add --apply to write it."
+        "Would rebuild 'Audit' with 1 Audit rows, initialize or refresh "
+        "'Annotations', and rebuild 'Accountant View' with 1 rows. "
+        "Add --apply to write them."
     )
 
 
-def test_run_apply_rebuilds_the_audit_tab(tmp_path: Path) -> None:
+def test_run_apply_rebuilds_all_sync_tabs(tmp_path: Path) -> None:
     token_path = tmp_path / "ynab-token.txt"
     token_path.write_text("test-token\n", encoding="utf-8")
     settings = _settings(ynab_access_token_path=token_path)
     messages: list[str] = []
     google_calls: list[tuple[Path, Path]] = []
     audit_calls: list[tuple[Any, str, str, tuple[Any, ...]]] = []
+    annotation_reads: list[tuple[Any, str, str]] = []
+    sheet_value_writes: list[tuple[Any, str, str, tuple[tuple[Any, ...], ...]]] = []
 
     class FakeClient:
         def fetch_categories(self, plan_id: str) -> dict[str, CategoryInfo]:
@@ -300,13 +312,209 @@ def test_run_apply_rebuilds_the_audit_tab(tmp_path: Path) -> None:
         audit_sheet_writer=lambda service, spreadsheet, sheet, rows: audit_calls.append(
             (service, spreadsheet, sheet, tuple(rows))
         ),
+        annotations_reader=lambda service, spreadsheet, sheet: _read_annotations(
+            service, spreadsheet, sheet, annotation_reads
+        ),
+        sheet_values_writer=lambda service, spreadsheet, sheet, values: _write_values(
+            service, spreadsheet, sheet, values, sheet_value_writes
+        ),
     )
 
     assert result == 0
     assert google_calls == [(Path("client.json"), Path("token.json"))]
     assert audit_calls[0][:3] == (sheets_service, "spreadsheet-id", "Audit")
     assert audit_calls[0][3][0].source_id == "transaction"
-    assert messages[-1] == "Rebuilt 'Audit' with 1 Audit rows."
+    assert annotation_reads == [(sheets_service, "spreadsheet-id", "Annotations")]
+    assert sheet_value_writes == [
+        (
+            sheets_service,
+            "spreadsheet-id",
+            "Annotations",
+            (
+                tuple(ANNOTATIONS_HEADERS),
+                ("transaction", "2026 unit 01 reno", "active"),
+            ),
+        ),
+        (
+            sheets_service,
+            "spreadsheet-id",
+            "Accountant View",
+            (
+                tuple(ACCOUNTANT_VIEW_HEADERS),
+                (
+                    "2026-09-22",
+                    "Main",
+                    "Test Payee",
+                    "Credit",
+                    "Utility",
+                    "Hydro",
+                    "2026 unit 01 reno",
+                    -1.0,
+                    "Parent memo",
+                ),
+            ),
+        ),
+    ]
+    assert messages[-1] == (
+        "Rebuilt 'Audit' with 1 Audit rows, 'Annotations' with 1 rows, and "
+        "'Accountant View' with 1 rows."
+    )
+
+
+def test_build_annotations_preserves_tags_and_marks_removed_rows_orphaned() -> None:
+    audit_rows = (_audit_row("current"), _audit_row("new"))
+    existing_annotations = {
+        "current": Annotation("current", "2026 unit 01 reno", "active"),
+        "removed": Annotation("removed", "old project", "active"),
+    }
+
+    annotations = build_annotations(audit_rows, existing_annotations)
+
+    assert annotations == (
+        Annotation("current", "2026 unit 01 reno", "active"),
+        Annotation("new", "", "active"),
+        Annotation("removed", "old project", "orphaned"),
+    )
+
+
+def test_prepare_accountant_rows_squashes_matching_categories_to_main() -> None:
+    audit_rows = (
+        _audit_row("ordinary", amount=Decimal(-1)),
+        _audit_row(
+            "squashed",
+            source_id="squashed-01",
+            unit="01",
+            amount=Decimal(-10),
+            squash_split=True,
+        ),
+        _audit_row(
+            "squashed",
+            source_id="squashed-02",
+            unit="02",
+            amount=Decimal(-20),
+            squash_split=True,
+        ),
+    )
+
+    rows, issues = prepare_accountant_rows(
+        audit_rows, {"ordinary": "ordinary tag", "squashed": "project tag"}
+    )
+
+    assert issues == ()
+    assert rows[0].unit == "Main"
+    assert rows[0].amount == Decimal(-1)
+    assert rows[0].tag == "ordinary tag"
+    assert rows[1].unit == "Main"
+    assert rows[1].amount == Decimal(-30)
+    assert rows[1].tag == "project tag"
+    assert accountant_view_values(rows)[0] == list(ACCOUNTANT_VIEW_HEADERS)
+
+
+def test_prepare_accountant_rows_derives_credit_debit_from_amount_direction() -> None:
+    audit_rows = (
+        _audit_row(
+            "credit-card-refund",
+            amount=Decimal(10),
+            transaction_type="Credit",
+        ),
+        _audit_row(
+            "chequing-expense",
+            amount=Decimal(-10),
+            transaction_type="Debit",
+        ),
+    )
+
+    rows, issues = prepare_accountant_rows(audit_rows, {})
+
+    assert issues == ()
+    assert rows[0].credit_debit == "Debit"
+    assert rows[1].credit_debit == "Credit"
+
+
+def test_prepare_accountant_rows_orders_newest_transactions_first() -> None:
+    audit_rows = (
+        _audit_row("older", payee="Older", transaction_date=date(2026, 1, 1)),
+        _audit_row("newer", payee="Newer", transaction_date=date(2026, 9, 22)),
+        _audit_row("same-day", payee="Same day", transaction_date=date(2026, 9, 22)),
+    )
+
+    rows, issues = prepare_accountant_rows(audit_rows, {})
+
+    assert issues == ()
+    assert [row.payee for row in rows] == ["Newer", "Same day", "Older"]
+    assert [row.transaction_date for row in rows] == [
+        date(2026, 9, 22),
+        date(2026, 9, 22),
+        date(2026, 1, 1),
+    ]
+
+
+def test_prepare_accountant_rows_rejects_mixed_category_squashes() -> None:
+    audit_rows = (
+        _audit_row(
+            "squashed",
+            source_id="squashed-01",
+            type_1="Maintenance",
+            type_2="Pest control",
+            squash_split=True,
+        ),
+        _audit_row(
+            "squashed",
+            source_id="squashed-02",
+            type_1="Utility",
+            type_2="Hydro",
+            squash_split=True,
+        ),
+    )
+
+    rows, issues = prepare_accountant_rows(audit_rows, {})
+
+    assert rows == ()
+    assert issues == (
+        (
+            "squashed: cannot squash split with multiple categories: "
+            "'Maintenance > Pest control', 'Utility > Hydro'"
+        ),
+    )
+
+
+def test_read_annotations_sheet_rejects_duplicate_transaction_ids() -> None:
+    service = _FakeSheetsService(
+        existing_sheet_names=["Annotations"],
+        annotation_values=[
+            list(ANNOTATIONS_HEADERS),
+            ["transaction", "first tag", "active"],
+            ["transaction", "second tag", "active"],
+        ],
+    )
+
+    with pytest.raises(ValueError, match="duplicate YNAB parent transaction ID"):
+        read_annotations_sheet(service, "spreadsheet-id", "Annotations")
+
+
+def test_read_annotations_sheet_returns_existing_tags() -> None:
+    service = _FakeSheetsService(
+        existing_sheet_names=["Annotations"],
+        annotation_values=[
+            list(ANNOTATIONS_HEADERS),
+            ["transaction", "2026 unit 01 reno", "active"],
+            ["orphaned", "old project", "orphaned"],
+        ],
+    )
+
+    annotations = read_annotations_sheet(service, "spreadsheet-id", "Annotations")
+
+    assert annotations == {
+        "transaction": Annotation("transaction", "2026 unit 01 reno", "active"),
+        "orphaned": Annotation("orphaned", "old project", "orphaned"),
+    }
+    assert service.value_get_requests == [
+        {
+            "spreadsheetId": "spreadsheet-id",
+            "range": "'Annotations'!A:C",
+            "majorDimension": "ROWS",
+        }
+    ]
 
 
 def test_audit_sheet_values_preserve_raw_ynab_audit_data() -> None:
@@ -464,6 +672,33 @@ def _transaction(transaction_id: str, **overrides: Any) -> Mapping[str, Any]:
     return transaction
 
 
+def _audit_row(parent_transaction_id: str, **overrides: Any) -> AuditRow:
+    values: dict[str, Any] = {
+        "source_id": f"{parent_transaction_id}-source",
+        "parent_transaction_id": parent_transaction_id,
+        "transaction_date": date(2026, 9, 22),
+        "unit": "Main",
+        "payee": "Test Payee",
+        "transaction_type": "Credit",
+        "type_1": "Utility",
+        "type_2": "Hydro",
+        "amount": Decimal(-1),
+        "memo": "Parent memo",
+        "account_name": "T-BMO MC",
+        "account_type": "creditCard",
+        "category_group_name": "🏠 10 Irene > Main",
+        "category_name": "Utility > Hydro",
+        "cleared": "cleared",
+        "flag_color": None,
+        "is_split": False,
+        "squash_split": False,
+    }
+    values.update(overrides)
+    if values["squash_split"]:
+        values["is_split"] = True
+    return AuditRow(**values)
+
+
 def _accounts() -> dict[str, AccountInfo]:
     return {
         "chequing-id": AccountInfo("chequing-id", "Property Chequing", "checking"),
@@ -485,6 +720,30 @@ def _google_services(
     return object(), sheets_service
 
 
+def _read_annotations(
+    service: Any,
+    spreadsheet_id: str,
+    sheet_name: str,
+    calls: list[tuple[Any, str, str]],
+) -> Mapping[str, Annotation]:
+    calls.append((service, spreadsheet_id, sheet_name))
+    return {
+        "transaction": Annotation("transaction", "2026 unit 01 reno", "active")
+    }
+
+
+def _write_values(
+    service: Any,
+    spreadsheet_id: str,
+    sheet_name: str,
+    values: Sequence[Sequence[Any]],
+    calls: list[tuple[Any, str, str, tuple[tuple[Any, ...], ...]]],
+) -> None:
+    calls.append(
+        (service, spreadsheet_id, sheet_name, tuple(tuple(row) for row in values))
+    )
+
+
 class _FakeRequest:
     def __init__(self, response: Mapping[str, Any] | None = None):
         self._response = response or {}
@@ -494,9 +753,15 @@ class _FakeRequest:
 
 
 class _FakeSheetsService:
-    def __init__(self, existing_sheet_names: list[str]):
+    def __init__(
+        self,
+        existing_sheet_names: list[str],
+        annotation_values: list[list[str]] | None = None,
+    ):
         self._existing_sheet_names = existing_sheet_names
+        self._annotation_values = annotation_values or []
         self.get_requests: list[Mapping[str, Any]] = []
+        self.value_get_requests: list[Mapping[str, Any]] = []
         self.batch_update_requests: list[Mapping[str, Any]] = []
         self.clear_requests: list[Mapping[str, Any]] = []
         self.update_requests: list[Mapping[str, Any]] = []
@@ -505,6 +770,9 @@ class _FakeSheetsService:
         return self
 
     def get(self, **kwargs: Any) -> _FakeRequest:
+        if "range" in kwargs:
+            self.value_get_requests.append(kwargs)
+            return _FakeRequest({"values": self._annotation_values})
         self.get_requests.append(kwargs)
         return _FakeRequest(
             {

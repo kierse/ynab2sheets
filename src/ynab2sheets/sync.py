@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -30,7 +30,12 @@ Writer = Callable[[str], None]
 ClientFactory = Callable[[str], "YnabClient"]
 GoogleServicesFactory = Callable[[Path, Path], tuple[Any, Any]]
 AuditSheetWriter = Callable[[Any, str, str, Sequence["AuditRow"]], None]
+AnnotationReader = Callable[[Any, str, str], Mapping[str, "Annotation"]]
+SheetValuesWriter = Callable[[Any, str, str, Sequence[Sequence["CellValue"]]], None]
+CellValue = str | float | bool
 AUDIT_SHEET_NAME = "Audit"
+ANNOTATIONS_SHEET_NAME = "Annotations"
+ACCOUNTANT_VIEW_SHEET_NAME = "Accountant View"
 AUDIT_HEADERS = (
     "YNAB Source ID",
     "YNAB Parent Transaction ID",
@@ -50,6 +55,18 @@ AUDIT_HEADERS = (
     "Flag",
     "Is Split",
     "Squash Split",
+)
+ANNOTATIONS_HEADERS = ("YNAB Parent Transaction ID", "Tag", "Status")
+ACCOUNTANT_VIEW_HEADERS = (
+    "Date",
+    "Unit",
+    "Payee",
+    "Credit/Debit",
+    "Type 1",
+    "Type 2",
+    "Tag",
+    "Amount",
+    "Comments",
 )
 
 
@@ -100,8 +117,32 @@ class AuditRow:
 
 
 @dataclass(frozen=True)
+class Annotation:
+    """A sheet-owned tag associated with a YNAB parent transaction."""
+
+    parent_transaction_id: str
+    tag: str
+    status: str
+
+
+@dataclass(frozen=True)
+class AccountantRow:
+    """One rebuilt row in the clean Accountant View."""
+
+    transaction_date: date
+    unit: str
+    payee: str
+    credit_debit: str
+    type_1: str
+    type_2: str
+    tag: str
+    amount: Decimal
+    memo: str
+
+
+@dataclass(frozen=True)
 class SyncReport:
-    """Counts and validation problems from a read-only YNAB sync preflight."""
+    """Counts and validation problems from a YNAB sync preflight."""
 
     transactions_retrieved: int
     audit_rows: int
@@ -112,12 +153,14 @@ class SyncReport:
     skipped_transfers: int
     skipped_non_rental: int
     skipped_uncategorized: int
+    accountant_rows: int
+    skipped_invalid_squashes: int
     validation_issues: tuple[str, ...]
 
 
 @dataclass(frozen=True)
 class SyncPreparation:
-    """The future Audit rows and report resulting from one YNAB read."""
+    """The Audit rows and report resulting from one YNAB read."""
 
     audit_rows: tuple[AuditRow, ...]
     report: SyncReport
@@ -408,6 +451,8 @@ def prepare_audit_rows(
         skipped_transfers=skipped["transfers"],
         skipped_non_rental=skipped["non_rental"],
         skipped_uncategorized=skipped["uncategorized"],
+        accountant_rows=0,
+        skipped_invalid_squashes=0,
         validation_issues=tuple(issues),
     )
     return SyncPreparation(audit_rows=tuple(rows), report=report)
@@ -428,24 +473,48 @@ def run(
     client_factory: ClientFactory = YnabClient,
     google_services_factory: GoogleServicesFactory = get_google_services,
     audit_sheet_writer: AuditSheetWriter | None = None,
+    annotations_reader: AnnotationReader | None = None,
+    sheet_values_writer: SheetValuesWriter | None = None,
 ) -> int:
-    """Preview or rebuild the raw Audit tab from the configured YNAB plan."""
+    """Preview or rebuild the Audit, Annotations, and Accountant View tabs."""
     settings: AppConfig = args.settings
     client = client_factory(load_access_token(settings.ynab_access_token_path))
     categories = client.fetch_categories(settings.ynab_budget_id)
     accounts = client.fetch_accounts(settings.ynab_budget_id)
     transactions = client.fetch_transactions(settings.ynab_budget_id)
     preparation = prepare_audit_rows(transactions, categories, accounts, settings)
-    _write_report(preparation.report, writer)
+    preview_accountant_rows, squash_issues = prepare_accountant_rows(
+        preparation.audit_rows, {}
+    )
+    report = replace(
+        preparation.report,
+        accountant_rows=len(preview_accountant_rows),
+        skipped_invalid_squashes=len(squash_issues),
+        validation_issues=preparation.report.validation_issues + squash_issues,
+    )
+    _write_report(report, writer)
     if not getattr(args, "apply", False):
         writer(
-            f"Would rebuild {AUDIT_SHEET_NAME!r} with "
-            f"{preparation.report.audit_rows} Audit rows. Add --apply to write it."
+            f"Would rebuild {AUDIT_SHEET_NAME!r} with {report.audit_rows} Audit rows, "
+            f"initialize or refresh {ANNOTATIONS_SHEET_NAME!r}, and rebuild "
+            f"{ACCOUNTANT_VIEW_SHEET_NAME!r} with {report.accountant_rows} rows. "
+            "Add --apply to write them."
         )
         return 0
     _, sheets_service = google_services_factory(
         settings.credentials_path, settings.token_path
     )
+    read_annotations = annotations_reader or read_annotations_sheet
+    existing_annotations = read_annotations(
+        sheets_service, settings.spreadsheet_id, ANNOTATIONS_SHEET_NAME
+    )
+    annotations = build_annotations(preparation.audit_rows, existing_annotations)
+    active_tags = {
+        annotation.parent_transaction_id: annotation.tag
+        for annotation in annotations
+        if annotation.status == "active"
+    }
+    accountant_rows, _ = prepare_accountant_rows(preparation.audit_rows, active_tags)
     write_audit_sheet = audit_sheet_writer or rebuild_audit_sheet
     write_audit_sheet(
         sheets_service,
@@ -453,9 +522,23 @@ def run(
         AUDIT_SHEET_NAME,
         preparation.audit_rows,
     )
+    write_sheet_values = sheet_values_writer or rebuild_sheet_values
+    write_sheet_values(
+        sheets_service,
+        settings.spreadsheet_id,
+        ANNOTATIONS_SHEET_NAME,
+        annotation_sheet_values(annotations),
+    )
+    write_sheet_values(
+        sheets_service,
+        settings.spreadsheet_id,
+        ACCOUNTANT_VIEW_SHEET_NAME,
+        accountant_view_values(accountant_rows),
+    )
     writer(
-        f"Rebuilt {AUDIT_SHEET_NAME!r} with "
-        f"{preparation.report.audit_rows} Audit rows."
+        f"Rebuilt {AUDIT_SHEET_NAME!r} with {report.audit_rows} Audit rows, "
+        f"{ANNOTATIONS_SHEET_NAME!r} with {len(annotations)} rows, and "
+        f"{ACCOUNTANT_VIEW_SHEET_NAME!r} with {len(accountant_rows)} rows."
     )
     return 0
 
@@ -471,6 +554,8 @@ def _write_report(report: SyncReport, writer: Writer) -> None:
     writer(f"Skipped transfers: {report.skipped_transfers}")
     writer(f"Skipped non-rental categories: {report.skipped_non_rental}")
     writer(f"Skipped uncategorized: {report.skipped_uncategorized}")
+    writer(f"Accountant View rows: {report.accountant_rows}")
+    writer(f"Skipped invalid squashes: {report.skipped_invalid_squashes}")
     if report.validation_issues:
         writer("Validation issues:")
         for issue in report.validation_issues:
@@ -528,6 +613,151 @@ def audit_sheet_values(rows: Sequence[AuditRow]) -> list[list[str | float | bool
     return values
 
 
+def build_annotations(
+    audit_rows: Sequence[AuditRow],
+    existing_annotations: Mapping[str, Annotation],
+) -> tuple[Annotation, ...]:
+    """Preserve tags for current YNAB parents and retain old rows as orphaned."""
+    active_parent_ids = tuple(
+        dict.fromkeys(row.parent_transaction_id for row in audit_rows)
+    )
+    active_parent_id_set = set(active_parent_ids)
+    annotations: list[Annotation] = []
+    for parent_id in active_parent_ids:
+        existing_annotation = existing_annotations.get(parent_id)
+        annotations.append(
+            Annotation(
+                parent_transaction_id=parent_id,
+                tag=existing_annotation.tag if existing_annotation else "",
+                status="active",
+            )
+        )
+    annotations.extend(
+        Annotation(
+            parent_transaction_id=annotation.parent_transaction_id,
+            tag=annotation.tag,
+            status="orphaned",
+        )
+        for annotation in existing_annotations.values()
+        if annotation.parent_transaction_id not in active_parent_id_set
+    )
+    return tuple(annotations)
+
+
+def prepare_accountant_rows(
+    audit_rows: Sequence[AuditRow], tags: Mapping[str, str]
+) -> tuple[tuple[AccountantRow, ...], tuple[str, ...]]:
+    """Build clean rows and reject Squash-flagged splits with mixed categories."""
+    squashed_rows: dict[str, list[AuditRow]] = {}
+    for row in audit_rows:
+        if row.squash_split:
+            squashed_rows.setdefault(row.parent_transaction_id, []).append(row)
+
+    accountant_rows: list[AccountantRow] = []
+    issues: list[str] = []
+    processed_squashes: set[str] = set()
+    for row in audit_rows:
+        if not row.squash_split:
+            accountant_rows.append(
+                _accountant_row(row, tags.get(row.parent_transaction_id, ""))
+            )
+            continue
+        if row.parent_transaction_id in processed_squashes:
+            continue
+        processed_squashes.add(row.parent_transaction_id)
+        rows_to_squash = squashed_rows[row.parent_transaction_id]
+        category_types = {(item.type_1, item.type_2) for item in rows_to_squash}
+        if len(category_types) != 1:
+            categories = ", ".join(
+                repr(_category_label(type_1, type_2))
+                for type_1, type_2 in sorted(category_types)
+            )
+            issues.append(
+                f"{row.parent_transaction_id}: cannot squash split with "
+                f"multiple categories: {categories}"
+            )
+            continue
+        accountant_rows.append(
+            _accountant_row(
+                row,
+                tags.get(row.parent_transaction_id, ""),
+                unit="Main",
+                amount=sum((item.amount for item in rows_to_squash), Decimal(0)),
+            )
+        )
+    return (
+        tuple(
+            sorted(
+                accountant_rows,
+                key=lambda accountant_row: accountant_row.transaction_date,
+                reverse=True,
+            )
+        ),
+        tuple(issues),
+    )
+
+
+def annotation_sheet_values(rows: Sequence[Annotation]) -> list[list[str]]:
+    """Return Google Sheets cell values for the preserved Annotations tab."""
+    return [list(ANNOTATIONS_HEADERS)] + [
+        [row.parent_transaction_id, row.tag, row.status] for row in rows
+    ]
+
+
+def accountant_view_values(rows: Sequence[AccountantRow]) -> list[list[CellValue]]:
+    """Return Google Sheets cell values for the clean Accountant View."""
+    values: list[list[CellValue]] = [list(ACCOUNTANT_VIEW_HEADERS)]
+    for row in rows:
+        values.append(
+            [
+                row.transaction_date.isoformat(),
+                row.unit,
+                row.payee,
+                row.credit_debit,
+                row.type_1,
+                row.type_2,
+                row.tag,
+                float(row.amount),
+                row.memo,
+            ]
+        )
+    return values
+
+
+def _accountant_row(
+    audit_row: AuditRow,
+    tag: str,
+    *,
+    unit: str | None = None,
+    amount: Decimal | None = None,
+) -> AccountantRow:
+    """Project one raw Audit row into the clean Accountant View shape."""
+    return AccountantRow(
+        transaction_date=audit_row.transaction_date,
+        unit=unit or audit_row.unit,
+        payee=audit_row.payee,
+        credit_debit="Debit" if audit_row.amount >= 0 else "Credit",
+        type_1=audit_row.type_1,
+        type_2=audit_row.type_2,
+        tag=tag,
+        amount=audit_row.amount if amount is None else amount,
+        memo=audit_row.memo,
+    )
+
+
+def _category_label(type_1: str, type_2: str) -> str:
+    """Render an Accountant category in the same notation used in YNAB."""
+    return type_1 if not type_2 else f"{type_1} > {type_2}"
+
+
+def _row_text(row: list[Any], column_index: int) -> str:
+    """Return a Sheets row cell as text, using an empty string when absent."""
+    if column_index >= len(row):
+        return ""
+    value = row[column_index]
+    return value if isinstance(value, str) else ""
+
+
 def rebuild_audit_sheet(
     service: Any,
     spreadsheet_id: str,
@@ -535,7 +765,58 @@ def rebuild_audit_sheet(
     rows: Sequence[AuditRow],
 ) -> None:
     """Create, clear, and replace the tool-owned Audit tab's values."""
-    _ensure_audit_sheet(service, spreadsheet_id, sheet_name)
+    rebuild_sheet_values(
+        service, spreadsheet_id, sheet_name, audit_sheet_values(rows)
+    )
+
+
+def read_annotations_sheet(
+    service: Any, spreadsheet_id: str, sheet_name: str
+) -> Mapping[str, Annotation]:
+    """Read manual tags from an existing Annotations tab, if it exists."""
+    if sheet_name not in _sheet_names(service, spreadsheet_id):
+        return {}
+    response = service.spreadsheets().values().get(
+        spreadsheetId=spreadsheet_id,
+        range=f"'{sheet_name}'!A:C",
+        majorDimension="ROWS",
+    ).execute()
+    values = response.get("values", [])
+    if not values:
+        return {}
+    if values[0] != list(ANNOTATIONS_HEADERS):
+        raise ValueError(
+            f"{sheet_name!r} must begin with these headers: "
+            f"{', '.join(ANNOTATIONS_HEADERS)}."
+        )
+    annotations: dict[str, Annotation] = {}
+    for row_number, row in enumerate(values[1:], start=2):
+        if not isinstance(row, list):
+            raise TypeError(f"{sheet_name!r} row {row_number} is not valid.")
+        parent_id = _row_text(row, 0)
+        if not parent_id:
+            continue
+        if parent_id in annotations:
+            raise ValueError(
+                f"{sheet_name!r} has duplicate YNAB parent transaction ID "
+                f"{parent_id!r}."
+            )
+        annotations[parent_id] = Annotation(
+            parent_transaction_id=parent_id,
+            tag=_row_text(row, 1),
+            status=_row_text(row, 2),
+        )
+    return annotations
+
+
+def rebuild_sheet_values(
+    service: Any,
+    spreadsheet_id: str,
+    sheet_name: str,
+    values: Sequence[Sequence[CellValue]],
+) -> None:
+    """Create, clear, and replace a tool-owned tab's values."""
+    _ensure_sheet(service, spreadsheet_id, sheet_name)
     service.spreadsheets().values().clear(
         spreadsheetId=spreadsheet_id,
         range=f"'{sheet_name}'",
@@ -545,20 +826,26 @@ def rebuild_audit_sheet(
         spreadsheetId=spreadsheet_id,
         range=f"'{sheet_name}'!A1",
         valueInputOption="RAW",
-        body={"majorDimension": "ROWS", "values": audit_sheet_values(rows)},
+        body={"majorDimension": "ROWS", "values": values},
     ).execute()
 
 
-def _ensure_audit_sheet(service: Any, spreadsheet_id: str, sheet_name: str) -> None:
-    """Create the Audit tab when the configured spreadsheet does not have it."""
+def _sheet_names(service: Any, spreadsheet_id: str) -> set[str]:
+    """Return the titles of all tabs in the configured spreadsheet."""
     response = service.spreadsheets().get(
         spreadsheetId=spreadsheet_id,
         fields="sheets(properties(title))",
     ).execute()
-    sheets = response.get("sheets", [])
-    if any(
-        sheet.get("properties", {}).get("title") == sheet_name for sheet in sheets
-    ):
+    return {
+        title
+        for sheet in response.get("sheets", [])
+        if isinstance((title := sheet.get("properties", {}).get("title")), str)
+    }
+
+
+def _ensure_sheet(service: Any, spreadsheet_id: str, sheet_name: str) -> None:
+    """Create a tool-owned tab when the configured spreadsheet lacks it."""
+    if sheet_name in _sheet_names(service, spreadsheet_id):
         return
     service.spreadsheets().batchUpdate(
         spreadsheetId=spreadsheet_id,

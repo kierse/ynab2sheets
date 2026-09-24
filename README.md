@@ -182,18 +182,34 @@ guessing. Category names may be either `Type 1` or `Type 1 > Type 2` with an
 optional third schedule segment. A split with the Squash flag is marked for
 later consolidation in the Accountant View.
 
-Add `--apply` to create or fully rebuild the tool-owned `Audit` tab. The tab
-contains only raw YNAB-derived data and is intentionally replaced on every
-applied sync; no human-maintained data belongs there. The initial applied sync
-may ask you to reauthorize Google Sheets access because it now needs permission
-to write the Audit tab.
+Add `--apply` to create or fully rebuild three tool-owned tabs:
+
+- `Audit` contains only raw YNAB-derived data and is intentionally replaced on
+  every applied sync; no human-maintained data belongs there.
+- `Annotations` preserves a manually maintained `Tag` for every YNAB parent
+  transaction ID. Its `Status` is managed by the tool: active transactions are
+  `active`, while removed YNAB transactions remain as `orphaned` rows so their
+  tags are never silently lost. Do not add other data to this tool-owned tab.
+- `Accountant View` is rebuilt from Audit and active annotations. It follows
+  the ledger's clean layout—date, unit, payee, credit/debit, types, tag, amount,
+  and YNAB memo—without raw IDs or Audit-row links. Its Amount is signed as it
+  is in YNAB; its `Credit/Debit` column is `Debit` for a non-negative amount and
+  `Credit` for a negative amount. Rows are sorted newest-first; rows sharing a
+  date retain their YNAB order.
+
+An ordinary split remains multiple Accountant View rows. A split using the
+configured Squash flag becomes one `Main` row only when every included split
+row has the same `Type 1` and `Type 2`; otherwise it is reported as a validation
+issue and omitted from Accountant View until it is corrected.
+
+The initial applied sync may ask you to reauthorize Google Sheets access because
+it needs permission to write these tabs.
 
 ```sh
 ynab2sheets sync --apply
 ```
 
-`sync` does not yet create an Accountant View, Annotations tab, or receipt
-links.
+`sync` does not yet create receipt links or match/move receipt files.
 
 ## Commands
 
@@ -203,5 +219,5 @@ All operations use the single `ynab2sheets` entry point:
 ynab2sheets rename ...  Preview or apply receipt filename changes.
 ynab2sheets intake ...  Interactively prepare receipts in a Drive intake folder.
 ynab2sheets upload ...  Prepare and upload local receipts to that folder.
-ynab2sheets sync        Preview or rebuild the raw YNAB Audit tab.
+ynab2sheets sync        Preview or rebuild Audit, Annotations, and Accountant View.
 ```
