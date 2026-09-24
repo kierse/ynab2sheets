@@ -15,7 +15,7 @@ from collections import defaultdict, deque
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Collection, Iterable, Mapping
 from urllib.parse import urlparse
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
@@ -321,6 +321,7 @@ def get_google_services(
 ) -> tuple[Resource, Resource]:
     """Authorize a local app to use Google Drive and Google Sheets."""
     try:
+        from google.auth.exceptions import RefreshError
         from google.auth.transport.requests import Request
         from google.oauth2.credentials import Credentials
         from google_auth_oauthlib.flow import InstalledAppFlow
@@ -333,23 +334,13 @@ def get_google_services(
     credentials: Any | None = None
     if token_path.exists():
         LOGGER.info("Loading saved Google authorization from %s.", token_path)
-        try:
-            credentials = Credentials.from_authorized_user_file(
-                token_path, GOOGLE_SCOPES
-            )
-        except (OSError, ValueError) as error:
-            raise RuntimeError(
-                f"The token file {token_path} is not valid JSON. "
-                "Delete that token file and rerun the command to authorize again."
-            ) from error
-    if credentials and not credentials.has_scopes(GOOGLE_SCOPES):
-        LOGGER.info(
-            "Saved authorization lacks required scopes; reauthorization needed."
+        credentials = load_saved_google_credentials(
+            token_path, Credentials.from_authorized_user_file, GOOGLE_SCOPES
         )
-        credentials = None
-    if credentials and credentials.expired and credentials.refresh_token:
-        LOGGER.info("Refreshing expired Google authorization.")
-        credentials.refresh(Request())
+    if credentials:
+        credentials = refresh_google_credentials(
+            credentials, Request(), RefreshError
+        )
     if not credentials or not credentials.valid:
         LOGGER.info("Opening a browser for Google authorization.")
         flow = InstalledAppFlow.from_client_secrets_file(
@@ -363,6 +354,44 @@ def get_google_services(
         build("drive", "v3", credentials=credentials),
         build("sheets", "v4", credentials=credentials),
     )
+
+
+def load_saved_google_credentials(
+    token_path: Path,
+    credentials_loader: Callable[[Path], Any],
+    required_scopes: Collection[str],
+) -> Any | None:
+    """Load a saved token only when its recorded scopes meet current needs."""
+    try:
+        credentials = credentials_loader(token_path)
+    except (OSError, ValueError) as error:
+        raise RuntimeError(
+            f"The token file {token_path} is not valid JSON. "
+            "Delete that token file and rerun the command to authorize again."
+        ) from error
+    if credentials.has_scopes(required_scopes):
+        return credentials
+    LOGGER.info("Saved authorization lacks required scopes; reauthorization needed.")
+    return None
+
+
+def refresh_google_credentials(
+    credentials: Any,
+    request: Any,
+    refresh_error_type: type[Exception],
+) -> Any | None:
+    """Refresh saved authorization or return ``None`` to request authorization."""
+    if not credentials.expired or not credentials.refresh_token:
+        return credentials
+    LOGGER.info("Refreshing expired Google authorization.")
+    try:
+        credentials.refresh(request)
+    except refresh_error_type:
+        LOGGER.info(
+            "Saved authorization could not be refreshed; reauthorization needed."
+        )
+        return None
+    return credentials
 
 
 def is_transient_drive_error(error: Exception) -> bool:

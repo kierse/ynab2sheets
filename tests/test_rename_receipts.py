@@ -1,9 +1,11 @@
 import argparse
 from datetime import date
+from pathlib import Path
 
 import pytest
 
 from ynab2sheets.rename_receipts import (
+    GOOGLE_SCOPES,
     LedgerRow,
     RenamePlan,
     RenameUpdate,
@@ -14,10 +16,12 @@ from ynab2sheets.rename_receipts import (
     execute_with_retry,
     get_google_services,
     list_files_in_folder_tree,
+    load_saved_google_credentials,
     make_receipt_prefix,
     make_renamed_filename,
     parse_drive_file_id,
     read_google_sheet,
+    refresh_google_credentials,
     rename_receipts,
 )
 
@@ -117,6 +121,34 @@ def test_get_google_services_explains_an_invalid_token_file(tmp_path: Path) -> N
 
     with pytest.raises(RuntimeError, match="not valid JSON"):
         get_google_services(tmp_path / "client.json", token_path)
+
+
+def test_load_saved_google_credentials_rejects_a_scope_upgrade(tmp_path: Path) -> None:
+    token_path = tmp_path / "token.json"
+    token_path.touch()
+    credentials = _FakeCredentials(scopes={"https://www.googleapis.com/auth/drive"})
+    loaded_paths: list[Path] = []
+
+    result = load_saved_google_credentials(
+        token_path,
+        lambda path: _load_credentials(path, loaded_paths, credentials),
+        GOOGLE_SCOPES,
+    )
+
+    assert result is None
+    assert loaded_paths == [token_path]
+
+
+def test_refresh_google_credentials_reauthorizes_after_a_refresh_error() -> None:
+    credentials = _FakeCredentials(
+        scopes=set(GOOGLE_SCOPES), expired=True, refresh_token="refresh-token"
+    )
+    request = object()
+
+    result = refresh_google_credentials(credentials, request, _FakeRefreshError)
+
+    assert result is None
+    assert credentials.refresh_requests == [request]
 
 
 def test_execute_with_retry_retries_a_timeout() -> None:
@@ -430,3 +462,37 @@ def test_create_rename_plans_rejects_ambiguous_duplicate_link() -> None:
 
     with pytest.raises(ValueError, match="incompatible"):
         create_rename_plans(rows)
+
+
+class _FakeRefreshError(Exception):
+    pass
+
+
+class _FakeCredentials:
+    def __init__(
+        self,
+        *,
+        scopes: set[str],
+        expired: bool = False,
+        refresh_token: str | None = None,
+    ):
+        self._scopes = scopes
+        self.expired = expired
+        self.refresh_token = refresh_token
+        self.refresh_requests: list[object] = []
+
+    def has_scopes(self, required_scopes: object) -> bool:
+        return set(required_scopes).issubset(self._scopes)
+
+    def refresh(self, request: object) -> None:
+        self.refresh_requests.append(request)
+        raise _FakeRefreshError()
+
+
+def _load_credentials(
+    path: Path,
+    loaded_paths: list[Path],
+    credentials: _FakeCredentials,
+) -> _FakeCredentials:
+    loaded_paths.append(path)
+    return credentials
