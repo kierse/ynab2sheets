@@ -173,14 +173,33 @@ ynab2sheets sync
 
 It fetches YNAB accounts, categories, and non-pending transactions, then keeps
 only approved, cleared or reconciled entries in a category group beginning with
-the configured prefix. Each prospective Audit row includes its YNAB account and
-a transaction type derived from the account type: checking, savings, and cash
-are `Debit`; credit cards are `Credit`. Unsupported account types are reported
-without guessing. It expands splits into prospective Audit rows, excludes the
-Ignore flag and transfers, and reports category-convention problems without
-guessing. Category names may be either `Type 1` or `Type 1 > Type 2` with an
-optional third schedule segment. A split with the Squash flag is marked for
-later consolidation in the Accountant View.
+the configured prefix. It also recognizes positive `Inflow: Ready to Assign`
+deposits when a matching tenant is configured in the `Tenancies` tab. Each
+prospective Audit row includes its YNAB account and a transaction type derived
+from the account type: checking, savings, and cash are `Debit`; credit cards are
+`Credit`. Unsupported account types are reported without guessing. It expands
+splits into prospective Audit rows, excludes the Ignore flag and transfers, and
+reports category-convention problems without guessing. Category names may be
+either `Type 1` or `Type 1 > Type 2` with an optional third schedule segment. A
+split with the Squash flag is marked for later consolidation in the Accountant
+View.
+
+`Tenancies` is a human-owned tab. It maps the exact YNAB tenant payee to a unit
+for an inclusive date range, so old transactions retain their historical tenant
+assignment after a tenant moves out:
+
+| Payee | Unit | Start Date | End Date |
+| --- | --- | --- | --- |
+| Joe Blow | 01 | 2025-01-01 | 2026-08-31 |
+| Betty Boop | 01 | 2026-09-01 | |
+
+Dates must use `YYYY-MM-DD`; `Main` and `01` through `04` are valid units. A
+payee's date ranges must not overlap. The tab is read on every sync, including a
+dry run, and is never cleared or rewritten. An applied sync creates it with the
+header row if it is missing. Add the relevant rows and run sync again. A
+positive Ready-to-Assign deposit with no effective matching tenancy is reported
+and omitted rather than guessed. Its generated Audit row uses `Income` for
+Type 1, a blank Type 2, the tenant's original payee, and the YNAB memo unchanged.
 
 Add `--apply` to create or fully rebuild three tool-owned tabs:
 

@@ -24,6 +24,9 @@ ACCOUNT_TRANSACTION_TYPES = {
     "cash": "Debit",
     "creditCard": "Credit",
 }
+READY_TO_ASSIGN_CATEGORY_NAMES = frozenset(
+    {"inflow: ready to assign", "income: ready to assign"}
+)
 JsonResponse = Mapping[str, Any]
 JsonGetter = Callable[[str, Mapping[str, str]], JsonResponse]
 Writer = Callable[[str], None]
@@ -31,11 +34,14 @@ ClientFactory = Callable[[str], "YnabClient"]
 GoogleServicesFactory = Callable[[Path, Path], tuple[Any, Any]]
 AuditSheetWriter = Callable[[Any, str, str, Sequence["AuditRow"]], None]
 AnnotationReader = Callable[[Any, str, str], Mapping[str, "Annotation"]]
+TenancyReader = Callable[[Any, str, str], Sequence["Tenancy"]]
+TenanciesSheetInitializer = Callable[[Any, str, str], bool]
 SheetValuesWriter = Callable[[Any, str, str, Sequence[Sequence["CellValue"]]], None]
 CellValue = str | float | bool
 AUDIT_SHEET_NAME = "Audit"
 ANNOTATIONS_SHEET_NAME = "Annotations"
 ACCOUNTANT_VIEW_SHEET_NAME = "Accountant View"
+TENANCIES_SHEET_NAME = "Tenancies"
 AUDIT_HEADERS = (
     "YNAB Source ID",
     "YNAB Parent Transaction ID",
@@ -68,6 +74,7 @@ ACCOUNTANT_VIEW_HEADERS = (
     "Amount",
     "Comments",
 )
+TENANCIES_HEADERS = ("Payee", "Unit", "Start Date", "End Date")
 
 
 class YnabApiError(RuntimeError):
@@ -90,6 +97,16 @@ class AccountInfo:
     account_id: str
     account_name: str
     account_type: str
+
+
+@dataclass(frozen=True)
+class Tenancy:
+    """A human-maintained, effective-dated tenant-to-unit assignment."""
+
+    payee: str
+    unit: str
+    start_date: date
+    end_date: date | None
 
 
 @dataclass(frozen=True)
@@ -153,6 +170,7 @@ class SyncReport:
     skipped_transfers: int
     skipped_non_rental: int
     skipped_uncategorized: int
+    skipped_unmapped_inflows: int
     accountant_rows: int
     skipped_invalid_squashes: int
     validation_issues: tuple[str, ...]
@@ -303,10 +321,77 @@ def _flag(value: Any) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def _prepare_tenancy_income_row(
+    transaction: Mapping[str, Any],
+    transaction_id: str,
+    transaction_date: date,
+    cleared: str,
+    accounts: Mapping[str, AccountInfo],
+    tenancies: Sequence[Tenancy],
+) -> tuple[AuditRow | None, str | None]:
+    """Create an Audit row for a mapped Ready to Assign tenant payment."""
+    category_name = _text(transaction.get("category_name"))
+    if category_name.casefold() not in READY_TO_ASSIGN_CATEGORY_NAMES:
+        return None, None
+
+    amount = _milliunits_to_decimal(transaction.get("amount"))
+    if amount is None:
+        return None, f"{transaction_id}: invalid Ready to Assign inflow amount"
+    if amount <= 0:
+        return None, f"{transaction_id}: Ready to Assign inflow must be positive"
+
+    account, transaction_type, account_issue = _classify_account(
+        transaction_id, transaction, accounts
+    )
+    if account_issue is not None:
+        return None, account_issue
+    assert account is not None
+    assert transaction_type is not None
+    if transaction_type != "Debit":
+        return None, None
+
+    payee = _text(transaction.get("payee_name"))
+    if not payee:
+        return None, f"{transaction_id}: Ready to Assign inflow has no payee"
+    tenancy = resolve_tenancy(payee, transaction_date, tenancies)
+    if tenancy is None:
+        return (
+            None,
+            (
+                f"{transaction_id}: no tenancy for payee {payee!r} on "
+                f"{transaction_date.isoformat()}"
+            ),
+        )
+    return (
+        AuditRow(
+            source_id=transaction_id,
+            parent_transaction_id=transaction_id,
+            transaction_date=transaction_date,
+            unit=tenancy.unit,
+            payee=payee,
+            transaction_type=transaction_type,
+            type_1="Income",
+            type_2="",
+            amount=amount,
+            memo=_text(transaction.get("memo")),
+            account_name=account.account_name,
+            account_type=account.account_type,
+            category_group_name="",
+            category_name=category_name,
+            cleared=cleared,
+            flag_color=_flag(transaction.get("flag_color")),
+            is_split=False,
+            squash_split=False,
+        ),
+        None,
+    )
+
+
 def prepare_audit_rows(
     transactions: list[Mapping[str, Any]],
     categories: Mapping[str, CategoryInfo],
     accounts: Mapping[str, AccountInfo],
+    tenancies: Sequence[Tenancy],
     settings: AppConfig,
 ) -> SyncPreparation:
     """Filter and normalize YNAB data into future Audit rows without writing it."""
@@ -320,6 +405,7 @@ def prepare_audit_rows(
         "transfers": 0,
         "non_rental": 0,
         "uncategorized": 0,
+        "unmapped_inflows": 0,
     }
 
     for transaction in transactions:
@@ -354,6 +440,22 @@ def prepare_audit_rows(
                 "subtransactions."
         )
         is_split = bool(subtransactions)
+        if not is_split:
+            income_row, income_issue = _prepare_tenancy_income_row(
+                transaction,
+                transaction_id,
+                transaction_date,
+                cleared,
+                accounts,
+                tenancies,
+            )
+            if income_row is not None:
+                rows.append(income_row)
+                continue
+            if income_issue is not None:
+                skipped["unmapped_inflows"] += 1
+                issues.append(income_issue)
+                continue
         entries = subtransactions or [transaction]
         account: AccountInfo | None = None
         transaction_type: str | None = None
@@ -451,6 +553,7 @@ def prepare_audit_rows(
         skipped_transfers=skipped["transfers"],
         skipped_non_rental=skipped["non_rental"],
         skipped_uncategorized=skipped["uncategorized"],
+        skipped_unmapped_inflows=skipped["unmapped_inflows"],
         accountant_rows=0,
         skipped_invalid_squashes=0,
         validation_issues=tuple(issues),
@@ -474,6 +577,8 @@ def run(
     google_services_factory: GoogleServicesFactory = get_google_services,
     audit_sheet_writer: AuditSheetWriter | None = None,
     annotations_reader: AnnotationReader | None = None,
+    tenancy_reader: TenancyReader | None = None,
+    tenancies_sheet_initializer: TenanciesSheetInitializer | None = None,
     sheet_values_writer: SheetValuesWriter | None = None,
 ) -> int:
     """Preview or rebuild the Audit, Annotations, and Accountant View tabs."""
@@ -482,7 +587,16 @@ def run(
     categories = client.fetch_categories(settings.ynab_budget_id)
     accounts = client.fetch_accounts(settings.ynab_budget_id)
     transactions = client.fetch_transactions(settings.ynab_budget_id)
-    preparation = prepare_audit_rows(transactions, categories, accounts, settings)
+    _, sheets_service = google_services_factory(
+        settings.credentials_path, settings.token_path
+    )
+    read_tenancies = tenancy_reader or read_tenancies_sheet
+    tenancies = read_tenancies(
+        sheets_service, settings.spreadsheet_id, TENANCIES_SHEET_NAME
+    )
+    preparation = prepare_audit_rows(
+        transactions, categories, accounts, tenancies, settings
+    )
     preview_accountant_rows, squash_issues = prepare_accountant_rows(
         preparation.audit_rows, {}
     )
@@ -497,12 +611,14 @@ def run(
         writer(
             f"Would rebuild {AUDIT_SHEET_NAME!r} with {report.audit_rows} Audit rows, "
             f"initialize or refresh {ANNOTATIONS_SHEET_NAME!r}, and rebuild "
-            f"{ACCOUNTANT_VIEW_SHEET_NAME!r} with {report.accountant_rows} rows. "
+            f"{ACCOUNTANT_VIEW_SHEET_NAME!r} with {report.accountant_rows} rows "
+            f"using {len(tenancies)} Tenancies rows. "
             "Add --apply to write them."
         )
         return 0
-    _, sheets_service = google_services_factory(
-        settings.credentials_path, settings.token_path
+    initialize_tenancies = tenancies_sheet_initializer or initialize_tenancies_sheet
+    tenancies_created = initialize_tenancies(
+        sheets_service, settings.spreadsheet_id, TENANCIES_SHEET_NAME
     )
     read_annotations = annotations_reader or read_annotations_sheet
     existing_annotations = read_annotations(
@@ -540,6 +656,11 @@ def run(
         f"{ANNOTATIONS_SHEET_NAME!r} with {len(annotations)} rows, and "
         f"{ACCOUNTANT_VIEW_SHEET_NAME!r} with {len(accountant_rows)} rows."
     )
+    if tenancies_created:
+        writer(
+            f"Created empty {TENANCIES_SHEET_NAME!r} tab. Add tenancy rows and "
+            "run sync again to include tenant inflows."
+        )
     return 0
 
 
@@ -554,6 +675,7 @@ def _write_report(report: SyncReport, writer: Writer) -> None:
     writer(f"Skipped transfers: {report.skipped_transfers}")
     writer(f"Skipped non-rental categories: {report.skipped_non_rental}")
     writer(f"Skipped uncategorized: {report.skipped_uncategorized}")
+    writer(f"Skipped unmatched tenant inflows: {report.skipped_unmapped_inflows}")
     writer(f"Accountant View rows: {report.accountant_rows}")
     writer(f"Skipped invalid squashes: {report.skipped_invalid_squashes}")
     if report.validation_issues:
@@ -807,6 +929,119 @@ def read_annotations_sheet(
             status=_row_text(row, 2),
         )
     return annotations
+
+
+def read_tenancies_sheet(
+    service: Any, spreadsheet_id: str, sheet_name: str
+) -> tuple[Tenancy, ...]:
+    """Read and validate human-maintained effective-dated tenancy records."""
+    if sheet_name not in _sheet_names(service, spreadsheet_id):
+        return ()
+    response = service.spreadsheets().values().get(
+        spreadsheetId=spreadsheet_id,
+        range=f"'{sheet_name}'!A:D",
+        majorDimension="ROWS",
+    ).execute()
+    values = response.get("values", [])
+    if not values:
+        return ()
+    if values[0] != list(TENANCIES_HEADERS):
+        raise ValueError(
+            f"{sheet_name!r} must begin with these headers: "
+            f"{', '.join(TENANCIES_HEADERS)}."
+        )
+
+    tenancies: list[Tenancy] = []
+    for row_number, row in enumerate(values[1:], start=2):
+        if not isinstance(row, list):
+            raise TypeError(f"{sheet_name!r} row {row_number} is not valid.")
+        if not any(_row_text(row, index) for index in range(4)):
+            continue
+        payee = _row_text(row, 0)
+        unit = _row_text(row, 1)
+        start_date = _parse_tenancy_date(_row_text(row, 2), sheet_name, row_number)
+        end_date_text = _row_text(row, 3)
+        end_date = (
+            _parse_tenancy_date(end_date_text, sheet_name, row_number)
+            if end_date_text
+            else None
+        )
+        if not payee:
+            raise ValueError(f"{sheet_name!r} row {row_number} has no payee.")
+        if unit not in {"Main", "01", "02", "03", "04"}:
+            raise ValueError(
+                f"{sheet_name!r} row {row_number} has invalid unit {unit!r}."
+            )
+        if end_date is not None and end_date < start_date:
+            raise ValueError(
+                f"{sheet_name!r} row {row_number} ends before it starts."
+            )
+        tenancies.append(Tenancy(payee, unit, start_date, end_date))
+
+    _validate_tenancy_ranges(tenancies, sheet_name)
+    return tuple(tenancies)
+
+
+def _parse_tenancy_date(value: str, sheet_name: str, row_number: int) -> date:
+    """Parse one required ISO 8601 tenancy date."""
+    try:
+        return date.fromisoformat(value)
+    except ValueError as error:
+        raise ValueError(
+            f"{sheet_name!r} row {row_number} has invalid ISO date {value!r}."
+        ) from error
+
+
+def _validate_tenancy_ranges(
+    tenancies: Sequence[Tenancy], sheet_name: str
+) -> None:
+    """Reject overlapping effective dates for a payee before any sync writes."""
+    by_payee: dict[str, list[Tenancy]] = {}
+    for tenancy in tenancies:
+        by_payee.setdefault(tenancy.payee, []).append(tenancy)
+    for payee, payee_tenancies in by_payee.items():
+        has_previous_tenancy = False
+        previous_end: date | None = None
+        for tenancy in sorted(payee_tenancies, key=lambda item: item.start_date):
+            if has_previous_tenancy and (
+                previous_end is None or tenancy.start_date <= previous_end
+            ):
+                raise ValueError(
+                    f"{sheet_name!r} has overlapping tenancies for payee {payee!r}."
+                )
+            previous_end = tenancy.end_date
+            has_previous_tenancy = True
+
+
+def resolve_tenancy(
+    payee: str, transaction_date: date, tenancies: Sequence[Tenancy]
+) -> Tenancy | None:
+    """Return the one effective-dated tenancy matching a transaction."""
+    for tenancy in tenancies:
+        if tenancy.payee != payee or transaction_date < tenancy.start_date:
+            continue
+        if tenancy.end_date is None or transaction_date <= tenancy.end_date:
+            return tenancy
+    return None
+
+
+def initialize_tenancies_sheet(
+    service: Any, spreadsheet_id: str, sheet_name: str
+) -> bool:
+    """Create a blank human-owned Tenancies tab only when it is missing."""
+    if sheet_name in _sheet_names(service, spreadsheet_id):
+        return False
+    service.spreadsheets().batchUpdate(
+        spreadsheetId=spreadsheet_id,
+        body={"requests": [{"addSheet": {"properties": {"title": sheet_name}}}]},
+    ).execute()
+    service.spreadsheets().values().update(
+        spreadsheetId=spreadsheet_id,
+        range=f"'{sheet_name}'!A1",
+        valueInputOption="RAW",
+        body={"majorDimension": "ROWS", "values": [list(TENANCIES_HEADERS)]},
+    ).execute()
+    return True
 
 
 def rebuild_sheet_values(

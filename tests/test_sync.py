@@ -14,20 +14,24 @@ from ynab2sheets.sync import (
     ACCOUNTANT_VIEW_HEADERS,
     ANNOTATIONS_HEADERS,
     AUDIT_HEADERS,
+    TENANCIES_HEADERS,
     AccountInfo,
     Annotation,
     AuditRow,
     CategoryInfo,
+    Tenancy,
     YnabApiError,
     YnabClient,
     accountant_view_values,
     add_arguments,
     audit_sheet_values,
     build_annotations,
+    initialize_tenancies_sheet,
     load_access_token,
     prepare_accountant_rows,
     prepare_audit_rows,
     read_annotations_sheet,
+    read_tenancies_sheet,
     rebuild_audit_sheet,
     run,
 )
@@ -83,7 +87,9 @@ def test_prepare_audit_rows_filters_and_parses_rental_transactions() -> None:
         },
     ]
 
-    preparation = prepare_audit_rows(transactions, categories, _accounts(), settings)
+    preparation = prepare_audit_rows(
+        transactions, categories, _accounts(), (), settings
+    )
 
     assert len(preparation.audit_rows) == 3
     hydro, split_01, split_02 = preparation.audit_rows
@@ -122,7 +128,11 @@ def test_prepare_audit_rows_accepts_a_single_type_category() -> None:
     }
 
     preparation = prepare_audit_rows(
-        [_transaction("loss", category_id="losses")], categories, _accounts(), settings
+        [_transaction("loss", category_id="losses")],
+        categories,
+        _accounts(),
+        (),
+        settings,
     )
 
     assert preparation.audit_rows[0].type_1 == "Losses"
@@ -150,12 +160,76 @@ def test_prepare_audit_rows_derives_transaction_type_from_account_type() -> None
     ]
 
     preparation = prepare_audit_rows(
-        transactions, categories, _accounts(), _settings()
+        transactions, categories, _accounts(), (), _settings()
     )
 
     chequing_expense, credit_card_income = preparation.audit_rows
     assert chequing_expense.transaction_type == "Debit"
     assert credit_card_income.transaction_type == "Credit"
+
+
+def test_prepare_audit_rows_includes_ready_to_assign_income_using_tenancy_history() -> None:
+    transactions = [
+        _transaction(
+            "joe-rent",
+            date="2026-08-01",
+            amount=1500000,
+            account_id="chequing-id",
+            payee_name="Joe Blow",
+            category_id=None,
+            category_name="Inflow: Ready to Assign",
+        ),
+        _transaction(
+            "betty-rent",
+            date="2026-09-01",
+            amount=1600000,
+            account_id="chequing-id",
+            payee_name="Betty Boop",
+            category_id=None,
+            category_name="Inflow: Ready to Assign",
+        ),
+    ]
+    tenancies = (
+        Tenancy("Joe Blow", "01", date(2025, 1, 1), date(2026, 8, 31)),
+        Tenancy("Betty Boop", "01", date(2026, 9, 1), None),
+    )
+
+    preparation = prepare_audit_rows(
+        transactions, {}, _accounts(), tenancies, _settings()
+    )
+
+    joe_rent, betty_rent = preparation.audit_rows
+    assert joe_rent.unit == "01"
+    assert joe_rent.payee == "Joe Blow"
+    assert joe_rent.type_1 == "Income"
+    assert joe_rent.type_2 == ""
+    assert joe_rent.amount == Decimal(1500)
+    assert joe_rent.memo == "Parent memo"
+    assert joe_rent.category_name == "Inflow: Ready to Assign"
+    assert betty_rent.unit == "01"
+    assert betty_rent.payee == "Betty Boop"
+    assert preparation.report.validation_issues == ()
+
+
+def test_prepare_audit_rows_reports_ready_to_assign_income_without_tenancy() -> None:
+    transaction = _transaction(
+        "unmapped-rent",
+        amount=1500000,
+        account_id="chequing-id",
+        payee_name="Joe Blow",
+        category_id=None,
+        category_name="Inflow: Ready to Assign",
+    )
+
+    preparation = prepare_audit_rows(
+        [transaction], {}, _accounts(), (), _settings()
+    )
+
+    assert preparation.audit_rows == ()
+    assert preparation.report.skipped_unmapped_inflows == 1
+    assert preparation.report.validation_issues == (
+        "unmapped-rent: no tenancy for payee 'Joe Blow' on 2026-09-22",
+    )
 
 
 def test_prepare_audit_rows_ignores_non_rental_mortgage_activity() -> None:
@@ -171,6 +245,7 @@ def test_prepare_audit_rows_ignores_non_rental_mortgage_activity() -> None:
         [_transaction("mortgage", account_id="mortgage-id", category_id="personal")],
         categories,
         accounts,
+        (),
         _settings(),
     )
 
@@ -239,6 +314,9 @@ def test_run_reports_preflight_without_sheet_changes(tmp_path: Path) -> None:
     token_path.write_text("test-token\n", encoding="utf-8")
     settings = _settings(ynab_access_token_path=token_path)
     messages: list[str] = []
+    google_calls: list[tuple[Path, Path]] = []
+    tenancy_reads: list[tuple[Any, str, str]] = []
+    sheets_service = object()
 
     class FakeClient:
         def fetch_categories(self, plan_id: str) -> dict[str, CategoryInfo]:
@@ -261,14 +339,22 @@ def test_run_reports_preflight_without_sheet_changes(tmp_path: Path) -> None:
         argparse.Namespace(settings=settings),
         writer=messages.append,
         client_factory=lambda token: _fake_client(token, FakeClient()),
-        google_services_factory=_unexpected_google_services,
+        google_services_factory=lambda credentials, token: _google_services(
+            credentials, token, google_calls, sheets_service
+        ),
+        tenancy_reader=lambda service, spreadsheet, sheet: _read_tenancies(
+            service, spreadsheet, sheet, tenancy_reads
+        ),
     )
 
     assert result == 0
+    assert google_calls == [(Path("client.json"), Path("token.json"))]
+    assert tenancy_reads == [(sheets_service, "spreadsheet-id", "Tenancies")]
     assert "Eligible Audit rows: 1" in messages
     assert messages[-1] == (
         "Would rebuild 'Audit' with 1 Audit rows, initialize or refresh "
-        "'Annotations', and rebuild 'Accountant View' with 1 rows. "
+        "'Annotations', and rebuild 'Accountant View' with 1 rows using 0 "
+        "Tenancies rows. "
         "Add --apply to write them."
     )
 
@@ -281,6 +367,8 @@ def test_run_apply_rebuilds_all_sync_tabs(tmp_path: Path) -> None:
     google_calls: list[tuple[Path, Path]] = []
     audit_calls: list[tuple[Any, str, str, tuple[Any, ...]]] = []
     annotation_reads: list[tuple[Any, str, str]] = []
+    tenancy_reads: list[tuple[Any, str, str]] = []
+    tenancy_initializations: list[tuple[Any, str, str]] = []
     sheet_value_writes: list[tuple[Any, str, str, tuple[tuple[Any, ...], ...]]] = []
 
     class FakeClient:
@@ -315,6 +403,12 @@ def test_run_apply_rebuilds_all_sync_tabs(tmp_path: Path) -> None:
         annotations_reader=lambda service, spreadsheet, sheet: _read_annotations(
             service, spreadsheet, sheet, annotation_reads
         ),
+        tenancy_reader=lambda service, spreadsheet, sheet: _read_tenancies(
+            service, spreadsheet, sheet, tenancy_reads
+        ),
+        tenancies_sheet_initializer=lambda service, spreadsheet, sheet: _initialize_tenancies(
+            service, spreadsheet, sheet, tenancy_initializations
+        ),
         sheet_values_writer=lambda service, spreadsheet, sheet, values: _write_values(
             service, spreadsheet, sheet, values, sheet_value_writes
         ),
@@ -324,6 +418,8 @@ def test_run_apply_rebuilds_all_sync_tabs(tmp_path: Path) -> None:
     assert google_calls == [(Path("client.json"), Path("token.json"))]
     assert audit_calls[0][:3] == (sheets_service, "spreadsheet-id", "Audit")
     assert audit_calls[0][3][0].source_id == "transaction"
+    assert tenancy_reads == [(sheets_service, "spreadsheet-id", "Tenancies")]
+    assert tenancy_initializations == [(sheets_service, "spreadsheet-id", "Tenancies")]
     assert annotation_reads == [(sheets_service, "spreadsheet-id", "Annotations")]
     assert sheet_value_writes == [
         (
@@ -517,6 +613,81 @@ def test_read_annotations_sheet_returns_existing_tags() -> None:
     ]
 
 
+def test_read_tenancies_sheet_reads_historical_records() -> None:
+    service = _FakeSheetsService(
+        existing_sheet_names=["Tenancies"],
+        tenancy_values=[
+            list(TENANCIES_HEADERS),
+            ["Joe Blow", "01", "2025-01-01", "2026-08-31"],
+            ["Betty Boop", "01", "2026-09-01", ""],
+        ],
+    )
+
+    tenancies = read_tenancies_sheet(service, "spreadsheet-id", "Tenancies")
+
+    assert tenancies == (
+        Tenancy("Joe Blow", "01", date(2025, 1, 1), date(2026, 8, 31)),
+        Tenancy("Betty Boop", "01", date(2026, 9, 1), None),
+    )
+    assert service.value_get_requests == [
+        {
+            "spreadsheetId": "spreadsheet-id",
+            "range": "'Tenancies'!A:D",
+            "majorDimension": "ROWS",
+        }
+    ]
+
+
+def test_read_tenancies_sheet_rejects_overlapping_payee_dates() -> None:
+    service = _FakeSheetsService(
+        existing_sheet_names=["Tenancies"],
+        tenancy_values=[
+            list(TENANCIES_HEADERS),
+            ["Joe Blow", "01", "2026-01-01", "2026-09-01"],
+            ["Joe Blow", "02", "2026-09-01", ""],
+        ],
+    )
+
+    with pytest.raises(ValueError, match="overlapping tenancies"):
+        read_tenancies_sheet(service, "spreadsheet-id", "Tenancies")
+
+
+def test_initialize_tenancies_sheet_creates_headers_only_when_missing() -> None:
+    service = _FakeSheetsService(existing_sheet_names=[])
+
+    created = initialize_tenancies_sheet(service, "spreadsheet-id", "Tenancies")
+
+    assert created is True
+    assert service.clear_requests == []
+    assert service.batch_update_requests == [
+        {
+            "spreadsheetId": "spreadsheet-id",
+            "body": {
+                "requests": [{"addSheet": {"properties": {"title": "Tenancies"}}}]
+            },
+        }
+    ]
+    assert service.update_requests == [
+        {
+            "spreadsheetId": "spreadsheet-id",
+            "range": "'Tenancies'!A1",
+            "valueInputOption": "RAW",
+            "body": {"majorDimension": "ROWS", "values": [list(TENANCIES_HEADERS)]},
+        }
+    ]
+
+
+def test_initialize_tenancies_sheet_leaves_existing_human_data_untouched() -> None:
+    service = _FakeSheetsService(existing_sheet_names=["Tenancies"])
+
+    created = initialize_tenancies_sheet(service, "spreadsheet-id", "Tenancies")
+
+    assert created is False
+    assert service.batch_update_requests == []
+    assert service.clear_requests == []
+    assert service.update_requests == []
+
+
 def test_audit_sheet_values_preserve_raw_ynab_audit_data() -> None:
     categories = {
         "hydro": CategoryInfo("hydro", "🏠 10 Irene > Main", "Utility > Hydro")
@@ -525,6 +696,7 @@ def test_audit_sheet_values_preserve_raw_ynab_audit_data() -> None:
         [_transaction("transaction", category_id="hydro")],
         categories,
         _accounts(),
+        (),
         _settings(),
     )
 
@@ -616,7 +788,9 @@ def test_prepare_audit_rows_reports_unknown_and_unsupported_accounts() -> None:
         "loan-id": AccountInfo("loan-id", "Mortgage", "mortgage"),
     }
 
-    preparation = prepare_audit_rows(transactions, categories, accounts, _settings())
+    preparation = prepare_audit_rows(
+        transactions, categories, accounts, (), _settings()
+    )
 
     assert preparation.audit_rows == ()
     assert preparation.report.validation_issues == (
@@ -664,6 +838,7 @@ def _transaction(transaction_id: str, **overrides: Any) -> Mapping[str, Any]:
         "account_name": "Credit Card",
         "payee_name": "Test Payee",
         "category_id": "main-hydro",
+        "category_name": "Utility > Hydro",
         "transfer_account_id": None,
         "deleted": False,
         "subtransactions": [],
@@ -706,10 +881,6 @@ def _accounts() -> dict[str, AccountInfo]:
     }
 
 
-def _unexpected_google_services(_: Path, __: Path) -> tuple[Any, Any]:
-    raise AssertionError("Google services should not be requested for a dry run.")
-
-
 def _google_services(
     credentials_path: Path,
     token_path: Path,
@@ -730,6 +901,26 @@ def _read_annotations(
     return {
         "transaction": Annotation("transaction", "2026 unit 01 reno", "active")
     }
+
+
+def _read_tenancies(
+    service: Any,
+    spreadsheet_id: str,
+    sheet_name: str,
+    calls: list[tuple[Any, str, str]],
+) -> Sequence[Tenancy]:
+    calls.append((service, spreadsheet_id, sheet_name))
+    return ()
+
+
+def _initialize_tenancies(
+    service: Any,
+    spreadsheet_id: str,
+    sheet_name: str,
+    calls: list[tuple[Any, str, str]],
+) -> bool:
+    calls.append((service, spreadsheet_id, sheet_name))
+    return False
 
 
 def _write_values(
@@ -757,9 +948,11 @@ class _FakeSheetsService:
         self,
         existing_sheet_names: list[str],
         annotation_values: list[list[str]] | None = None,
+        tenancy_values: list[list[str]] | None = None,
     ):
         self._existing_sheet_names = existing_sheet_names
         self._annotation_values = annotation_values or []
+        self._tenancy_values = tenancy_values or []
         self.get_requests: list[Mapping[str, Any]] = []
         self.value_get_requests: list[Mapping[str, Any]] = []
         self.batch_update_requests: list[Mapping[str, Any]] = []
@@ -772,7 +965,12 @@ class _FakeSheetsService:
     def get(self, **kwargs: Any) -> _FakeRequest:
         if "range" in kwargs:
             self.value_get_requests.append(kwargs)
-            return _FakeRequest({"values": self._annotation_values})
+            values = (
+                self._tenancy_values
+                if kwargs["range"].endswith("!A:D")
+                else self._annotation_values
+            )
+            return _FakeRequest({"values": values})
         self.get_requests.append(kwargs)
         return _FakeRequest(
             {
