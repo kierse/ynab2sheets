@@ -267,6 +267,35 @@ payee_id=$(ynab2sheets payee-id --create "New Vendor")
 for this narrowly scoped YNAB write. Errors are written to standard error, so a
 failed command cannot silently supply an error message as a payee ID.
 
+## Set a YNAB payee on transactions
+
+`ynab2sheets set-payee` uses an existing stable payee ID to update one or more
+non-split YNAB parent transactions. It validates the target payee and every
+transaction ID first, then previews each change. It does not write to YNAB
+unless you add `--apply`:
+
+```sh
+ynab2sheets set-payee \
+  "payee-id" \
+  "transaction-id-1" \
+  "transaction-id-2"
+```
+
+Review the `WOULD SET PAYEE` lines, then apply the same command:
+
+```sh
+ynab2sheets set-payee \
+  --apply \
+  "payee-id" \
+  "transaction-id-1" \
+  "transaction-id-2"
+```
+
+It skips IDs that already have the target payee. It refuses transfer
+transactions and both parent and child IDs from split transactions, so changing
+part of a split cannot happen accidentally. Applied updates are sent to YNAB as
+one bulk request and must be confirmed by YNAB before success is reported.
+
 ## Commands
 
 All operations use the single `ynab2sheets` entry point:
@@ -277,4 +306,5 @@ ynab2sheets intake ...  Interactively prepare receipts in a Drive intake folder.
 ynab2sheets upload ...  Prepare and upload local receipts to that folder.
 ynab2sheets sync        Preview or rebuild Audit, Annotations, and Accountant View.
 ynab2sheets payee-id    Print or explicitly create a YNAB payee ID.
+ynab2sheets set-payee   Preview or set a payee on selected non-split transactions.
 ```

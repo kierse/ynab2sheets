@@ -7,7 +7,7 @@ import logging
 from collections.abc import Callable
 from pathlib import Path
 
-from ynab2sheets import intake, payee_id, rename_receipts, sync, upload
+from ynab2sheets import intake, payee_id, rename_receipts, set_payee, sync, upload
 from ynab2sheets.config import DEFAULT_CONFIG_PATH, ConfigError, load_config
 
 CommandHandler = Callable[[argparse.Namespace], int]
@@ -62,6 +62,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     payee_id.add_arguments(payee_id_parser)
     payee_id_parser.set_defaults(handler=payee_id.run)
+
+    set_payee_parser = subcommands.add_parser(
+        "set-payee",
+        help="Preview or set an existing payee on selected YNAB transactions.",
+    )
+    set_payee.add_arguments(set_payee_parser)
+    set_payee_parser.set_defaults(handler=set_payee.run)
 
     return parser
 

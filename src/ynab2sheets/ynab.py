@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -14,6 +14,7 @@ API_BASE_URL = "https://api.ynab.com/v1"
 JsonResponse = Mapping[str, Any]
 JsonGetter = Callable[[str, Mapping[str, str]], JsonResponse]
 JsonPoster = Callable[[str, Mapping[str, str], JsonResponse], JsonResponse]
+JsonPatcher = Callable[[str, Mapping[str, str], JsonResponse], JsonResponse]
 
 
 class YnabApiError(RuntimeError):
@@ -82,6 +83,19 @@ def _default_json_post(
     return _read_json_response(request)
 
 
+def _default_json_patch(
+    url: str, headers: Mapping[str, str], body: JsonResponse
+) -> JsonResponse:
+    request_headers = {**headers, "Content-Type": "application/json"}
+    request = Request(
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        headers=request_headers,
+        method="PATCH",
+    )
+    return _read_json_response(request)
+
+
 class YnabClient:
     """Small YNAB v1 client for the operations used by this application."""
 
@@ -90,10 +104,12 @@ class YnabClient:
         access_token: str,
         json_get: JsonGetter = _default_json_get,
         json_post: JsonPoster = _default_json_post,
+        json_patch: JsonPatcher = _default_json_patch,
     ):
         self._headers = {"Authorization": f"Bearer {access_token}"}
         self._json_get = json_get
         self._json_post = json_post
+        self._json_patch = json_patch
 
     def fetch_categories(self, plan_id: str) -> dict[str, CategoryInfo]:
         """Return every category keyed by ID, including archived categories."""
@@ -142,12 +158,33 @@ class YnabClient:
             raise YnabApiError("YNAB payee creation did not return a payee object.")
         return payee
 
+    def update_transactions_payee(
+        self, plan_id: str, payee_id: str, transaction_ids: Sequence[str]
+    ) -> tuple[str, ...]:
+        """Set one existing payee ID on a batch of existing transactions."""
+        if not transaction_ids:
+            raise ValueError("At least one transaction ID is required.")
+        data = self._patch_data(
+            f"plans/{plan_id}/transactions",
+            {
+                "transactions": [
+                    {"id": transaction_id, "payee_id": payee_id}
+                    for transaction_id in transaction_ids
+                ]
+            },
+        )
+        return tuple(_string_list(data, "transaction_ids", "transactions update"))
+
     def _get_data(self, path: str) -> Mapping[str, Any]:
         payload = self._json_get(f"{API_BASE_URL}/{path}", self._headers)
         return _response_data(payload)
 
     def _post_data(self, path: str, body: JsonResponse) -> Mapping[str, Any]:
         payload = self._json_post(f"{API_BASE_URL}/{path}", self._headers, body)
+        return _response_data(payload)
+
+    def _patch_data(self, path: str, body: JsonResponse) -> Mapping[str, Any]:
+        payload = self._json_patch(f"{API_BASE_URL}/{path}", self._headers, body)
         return _response_data(payload)
 
 
@@ -172,5 +209,15 @@ def _mapping_list(
 ) -> list[Mapping[str, Any]]:
     items = value.get(key)
     if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+        raise YnabApiError(f"YNAB {context} did not contain a valid {key} list.")
+    return items
+
+
+def _string_list(value: Mapping[str, Any], key: str, context: str) -> list[str]:
+    """Return a response list containing only non-empty string values."""
+    items = value.get(key)
+    if not isinstance(items, list) or any(
+        not isinstance(item, str) or not item for item in items
+    ):
         raise YnabApiError(f"YNAB {context} did not contain a valid {key} list.")
     return items

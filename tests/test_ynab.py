@@ -109,6 +109,34 @@ def test_ynab_client_fetches_and_creates_payees() -> None:
     ]
 
 
+def test_ynab_client_updates_multiple_transaction_payees() -> None:
+    patch_calls: list[tuple[str, Mapping[str, str], Mapping[str, Any]]] = []
+
+    def json_patch(
+        url: str, headers: Mapping[str, str], body: Mapping[str, Any]
+    ) -> Mapping[str, Any]:
+        patch_calls.append((url, headers, body))
+        return {"data": {"transaction_ids": ["transaction-1", "transaction-2"]}}
+
+    client = YnabClient("access-token", json_patch=json_patch)
+
+    assert client.update_transactions_payee(
+        "budget-id", "payee-id", ("transaction-1", "transaction-2")
+    ) == ("transaction-1", "transaction-2")
+    assert patch_calls == [
+        (
+            "https://api.ynab.com/v1/plans/budget-id/transactions",
+            {"Authorization": "Bearer access-token"},
+            {
+                "transactions": [
+                    {"id": "transaction-1", "payee_id": "payee-id"},
+                    {"id": "transaction-2", "payee_id": "payee-id"},
+                ]
+            },
+        )
+    ]
+
+
 def test_load_access_token_rejects_an_empty_file(tmp_path: Path) -> None:
     token_path = tmp_path / "ynab-token.txt"
     token_path.touch()
