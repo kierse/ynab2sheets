@@ -203,9 +203,10 @@ unit numbers as `1` through `4`. A payee's date ranges must not overlap. The tab
 is read on every sync, including a dry run, and is never cleared or rewritten.
 An applied sync creates it with the header row if it is missing. Add the relevant
 rows and run sync again. A positive Ready-to-Assign deposit with no effective
-matching tenancy is reported and omitted rather than guessed. Its generated
-Audit row uses `Income` for Type 1, a blank Type 2, the tenant's original payee,
-and the YNAB memo unchanged.
+matching tenancy remains in Audit with a blank unit and an `Accountant View
+Status` of `Needs tenancy mapping`; it is reported and excluded from Accountant
+View rather than guessed. Its Audit row uses `Income` for Type 1, a blank Type
+2, the tenant's original payee, and the YNAB memo unchanged.
 
 Add `--apply` to create or fully rebuild three tool-owned tabs:
 

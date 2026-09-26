@@ -46,6 +46,8 @@ AUDIT_SHEET_NAME = "Audit"
 ANNOTATIONS_SHEET_NAME = "Annotations"
 ACCOUNTANT_VIEW_SHEET_NAME = "Accountant View"
 TENANCIES_SHEET_NAME = "Tenancies"
+ACCOUNTANT_VIEW_STATUS_INCLUDED = "Included"
+ACCOUNTANT_VIEW_STATUS_NEEDS_TENANCY = "Needs tenancy mapping"
 AUDIT_HEADERS = (
     "YNAB Source ID",
     "YNAB Parent Transaction ID",
@@ -65,6 +67,7 @@ AUDIT_HEADERS = (
     "Flag",
     "Is Split",
     "Squash Split",
+    "Accountant View Status",
 )
 ANNOTATIONS_HEADERS = ("YNAB Parent Transaction ID", "Tag", "Status")
 ACCOUNTANT_VIEW_HEADERS = (
@@ -113,6 +116,7 @@ class AuditRow:
     flag_color: str | None
     is_split: bool
     squash_split: bool
+    accountant_view_status: str
 
 
 @dataclass(frozen=True)
@@ -162,7 +166,7 @@ class SyncReport:
     skipped_transfers: int
     skipped_non_rental: int
     skipped_uncategorized: int
-    skipped_unmapped_inflows: int
+    unmatched_tenant_inflows: int
     skipped_configured_category_group_prefix: int
     skipped_configured_ready_to_assign_payee_id: int
     accountant_rows: int
@@ -274,7 +278,7 @@ def _prepare_tenancy_income_row(
     accounts: Mapping[str, AccountInfo],
     tenancies: Sequence[Tenancy],
 ) -> tuple[AuditRow | None, str | None]:
-    """Create an Audit row for a mapped Ready to Assign tenant payment."""
+    """Create an Audit row for a Ready to Assign tenant payment."""
     category_name = _text(transaction.get("category_name"))
     if not _is_ready_to_assign(transaction):
         return None, None
@@ -299,20 +303,20 @@ def _prepare_tenancy_income_row(
     if not payee:
         return None, f"{transaction_id}: Ready to Assign inflow has no payee"
     tenancy = resolve_tenancy(payee, transaction_date, tenancies)
-    if tenancy is None:
-        return (
-            None,
-            (
-                f"{transaction_id}: no tenancy for payee {payee!r} on "
-                f"{transaction_date.isoformat()}"
-            ),
+    unmatched_tenancy_issue = (
+        (
+            f"{transaction_id}: no tenancy for payee {payee!r} on "
+            f"{transaction_date.isoformat()}"
         )
+        if tenancy is None
+        else None
+    )
     return (
         AuditRow(
             source_id=transaction_id,
             parent_transaction_id=transaction_id,
             transaction_date=transaction_date,
-            unit=tenancy.unit,
+            unit=tenancy.unit if tenancy is not None else "",
             payee=payee,
             transaction_type=transaction_type,
             type_1="Income",
@@ -327,8 +331,13 @@ def _prepare_tenancy_income_row(
             flag_color=_flag(transaction.get("flag_color")),
             is_split=False,
             squash_split=False,
+            accountant_view_status=(
+                ACCOUNTANT_VIEW_STATUS_NEEDS_TENANCY
+                if tenancy is None
+                else ACCOUNTANT_VIEW_STATUS_INCLUDED
+            ),
         ),
-        None,
+        unmatched_tenancy_issue,
     )
 
 
@@ -351,7 +360,7 @@ def prepare_audit_rows(
         "transfers": 0,
         "non_rental": 0,
         "uncategorized": 0,
-        "unmapped_inflows": 0,
+        "unmatched_tenant_inflows": 0,
         "configured_category_group_prefix": 0,
         "configured_ready_to_assign_payee_id": 0,
     }
@@ -413,10 +422,10 @@ def prepare_audit_rows(
             )
             if income_row is not None:
                 rows.append(income_row)
-                continue
             if income_issue is not None:
-                skipped["unmapped_inflows"] += 1
+                skipped["unmatched_tenant_inflows"] += 1
                 issues.append(income_issue)
+            if income_row is not None or income_issue is not None:
                 continue
         entries = subtransactions or [transaction]
         account: AccountInfo | None = None
@@ -516,6 +525,7 @@ def prepare_audit_rows(
                     squash_split=(
                         is_split and flag_color == settings.ynab_squash_split_flag
                     ),
+                    accountant_view_status=ACCOUNTANT_VIEW_STATUS_INCLUDED,
                 )
             )
 
@@ -529,7 +539,7 @@ def prepare_audit_rows(
         skipped_transfers=skipped["transfers"],
         skipped_non_rental=skipped["non_rental"],
         skipped_uncategorized=skipped["uncategorized"],
-        skipped_unmapped_inflows=skipped["unmapped_inflows"],
+        unmatched_tenant_inflows=skipped["unmatched_tenant_inflows"],
         skipped_configured_category_group_prefix=skipped[
             "configured_category_group_prefix"
         ],
@@ -666,7 +676,10 @@ def _write_report(report: SyncReport, writer: Writer) -> None:
     writer(f"Skipped transfers: {report.skipped_transfers}")
     writer(f"Skipped non-rental categories: {report.skipped_non_rental}")
     writer(f"Skipped uncategorized: {report.skipped_uncategorized}")
-    writer(f"Skipped unmatched tenant inflows: {report.skipped_unmapped_inflows}")
+    writer(
+        "Unmatched tenant inflows (Audit only): "
+        f"{report.unmatched_tenant_inflows}"
+    )
     writer(
         "Skipped configured category-group prefixes: "
         f"{report.skipped_configured_category_group_prefix}"
@@ -729,6 +742,7 @@ def audit_sheet_values(rows: Sequence[AuditRow]) -> list[list[str | float | bool
                 row.flag_color or "",
                 row.is_split,
                 row.squash_split,
+                row.accountant_view_status,
             ]
         )
     return values
@@ -769,15 +783,20 @@ def prepare_accountant_rows(
     audit_rows: Sequence[AuditRow], tags: Mapping[str, str]
 ) -> tuple[tuple[AccountantRow, ...], tuple[str, ...]]:
     """Build clean rows and reject Squash-flagged splits with mixed categories."""
+    included_audit_rows = tuple(
+        row
+        for row in audit_rows
+        if row.accountant_view_status == ACCOUNTANT_VIEW_STATUS_INCLUDED
+    )
     squashed_rows: dict[str, list[AuditRow]] = {}
-    for row in audit_rows:
+    for row in included_audit_rows:
         if row.squash_split:
             squashed_rows.setdefault(row.parent_transaction_id, []).append(row)
 
     accountant_rows: list[AccountantRow] = []
     issues: list[str] = []
     processed_squashes: set[str] = set()
-    for row in audit_rows:
+    for row in included_audit_rows:
         if not row.squash_split:
             accountant_rows.append(
                 _accountant_row(row, tags.get(row.parent_transaction_id, ""))

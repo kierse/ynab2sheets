@@ -13,6 +13,8 @@ import pytest
 from ynab2sheets.config import AppConfig
 from ynab2sheets.sync import (
     ACCOUNTANT_VIEW_HEADERS,
+    ACCOUNTANT_VIEW_STATUS_INCLUDED,
+    ACCOUNTANT_VIEW_STATUS_NEEDS_TENANCY,
     ANNOTATIONS_HEADERS,
     AUDIT_HEADERS,
     TENANCIES_HEADERS,
@@ -277,7 +279,7 @@ def test_prepare_audit_rows_includes_ready_to_assign_income_using_tenancy_histor
     assert preparation.report.validation_issues == ()
 
 
-def test_prepare_audit_rows_reports_ready_to_assign_income_without_tenancy() -> None:
+def test_prepare_audit_rows_keeps_ready_to_assign_income_without_tenancy_in_audit() -> None:
     transaction = _transaction(
         "unmapped-rent",
         amount=1500000,
@@ -291,8 +293,17 @@ def test_prepare_audit_rows_reports_ready_to_assign_income_without_tenancy() -> 
         [transaction], {}, _accounts(), (), _settings()
     )
 
-    assert preparation.audit_rows == ()
-    assert preparation.report.skipped_unmapped_inflows == 1
+    assert len(preparation.audit_rows) == 1
+    audit_row = preparation.audit_rows[0]
+    assert audit_row.unit == ""
+    assert audit_row.type_1 == "Income"
+    assert audit_row.accountant_view_status == ACCOUNTANT_VIEW_STATUS_NEEDS_TENANCY
+    accountant_rows, accountant_issues = prepare_accountant_rows(
+        preparation.audit_rows, {}
+    )
+    assert accountant_rows == ()
+    assert accountant_issues == ()
+    assert preparation.report.unmatched_tenant_inflows == 1
     assert preparation.report.validation_issues == (
         "unmapped-rent: no tenancy for payee 'Joe Blow' on 2026-09-22",
     )
@@ -797,6 +808,7 @@ def test_audit_sheet_values_preserve_raw_ynab_audit_data() -> None:
         "",
         False,
         False,
+        ACCOUNTANT_VIEW_STATUS_INCLUDED,
     ]
 
 
@@ -952,6 +964,7 @@ def _audit_row(parent_transaction_id: str, **overrides: Any) -> AuditRow:
         "flag_color": None,
         "is_split": False,
         "squash_split": False,
+        "accountant_view_status": ACCOUNTANT_VIEW_STATUS_INCLUDED,
     }
     values.update(overrides)
     if values["squash_split"]:
