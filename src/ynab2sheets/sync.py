@@ -3,20 +3,24 @@
 from __future__ import annotations
 
 import argparse
-import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
 
 from ynab2sheets.config import AppConfig
 from ynab2sheets.rename_receipts import get_google_services
+from ynab2sheets.ynab import (
+    AccountInfo,
+    CategoryInfo,
+    YnabApiError,
+    YnabClient,
+    load_access_token,
+    required_text,
+)
 
-API_BASE_URL = "https://api.ynab.com/v1"
 CLEARED_STATUSES = frozenset({"cleared", "reconciled"})
 ACCOUNT_TRANSACTION_TYPES = {
     "checking": "Debit",
@@ -27,8 +31,6 @@ ACCOUNT_TRANSACTION_TYPES = {
 READY_TO_ASSIGN_CATEGORY_NAMES = frozenset(
     {"inflow: ready to assign", "income: ready to assign"}
 )
-JsonResponse = Mapping[str, Any]
-JsonGetter = Callable[[str, Mapping[str, str]], JsonResponse]
 Writer = Callable[[str], None]
 ClientFactory = Callable[[str], "YnabClient"]
 GoogleServicesFactory = Callable[[Path, Path], tuple[Any, Any]]
@@ -75,28 +77,6 @@ ACCOUNTANT_VIEW_HEADERS = (
     "Comments",
 )
 TENANCIES_HEADERS = ("Payee", "Unit", "Start Date", "End Date")
-
-
-class YnabApiError(RuntimeError):
-    """A response or connectivity problem while reading YNAB data."""
-
-
-@dataclass(frozen=True)
-class CategoryInfo:
-    """Category metadata needed to classify a YNAB transaction."""
-
-    category_id: str
-    group_name: str
-    category_name: str
-
-
-@dataclass(frozen=True)
-class AccountInfo:
-    """Account metadata used to label a future Audit row."""
-
-    account_id: str
-    account_name: str
-    account_type: str
 
 
 @dataclass(frozen=True)
@@ -182,98 +162,6 @@ class SyncPreparation:
 
     audit_rows: tuple[AuditRow, ...]
     report: SyncReport
-
-
-def load_access_token(path: Path) -> str:
-    """Read a non-empty YNAB personal access token from a local file."""
-    try:
-        token = path.read_text(encoding="utf-8").strip()
-    except FileNotFoundError as error:
-        raise YnabApiError(f"YNAB access token file not found: {path}") from error
-    if not token:
-        raise YnabApiError(f"YNAB access token file is empty: {path}")
-    return token
-
-
-def _default_json_get(url: str, headers: Mapping[str, str]) -> JsonResponse:
-    request = Request(url, headers=dict(headers), method="GET")
-    try:
-        with urlopen(request, timeout=30) as response:
-            payload = json.load(response)
-    except HTTPError as error:
-        raise YnabApiError(f"YNAB API returned HTTP {error.code}.") from error
-    except URLError as error:
-        raise YnabApiError(f"Could not reach the YNAB API: {error.reason}") from error
-    except json.JSONDecodeError as error:
-        raise YnabApiError("YNAB API returned invalid JSON.") from error
-    if not isinstance(payload, dict):
-        raise YnabApiError("YNAB API returned an unexpected response.")
-    return payload
-
-
-class YnabClient:
-    """Small read-only client for YNAB's v1 API."""
-
-    def __init__(self, access_token: str, json_get: JsonGetter = _default_json_get):
-        self._headers = {"Authorization": f"Bearer {access_token}"}
-        self._json_get = json_get
-
-    def fetch_categories(self, plan_id: str) -> dict[str, CategoryInfo]:
-        """Return every category keyed by ID, including archived categories."""
-        data = self._get_data(f"plans/{plan_id}/categories")
-        groups = _mapping_list(data, "category_groups", "categories response")
-        categories: dict[str, CategoryInfo] = {}
-        for group in groups:
-            group_name = _required_text(group, "name", "category group")
-            for category in _mapping_list(group, "categories", "category group"):
-                category_id = _required_text(category, "id", "category")
-                categories[category_id] = CategoryInfo(
-                    category_id=category_id,
-                    group_name=group_name,
-                    category_name=_required_text(category, "name", "category"),
-                )
-        return categories
-
-    def fetch_accounts(self, plan_id: str) -> dict[str, AccountInfo]:
-        """Return every account keyed by ID."""
-        data = self._get_data(f"plans/{plan_id}/accounts")
-        accounts: dict[str, AccountInfo] = {}
-        for account in _mapping_list(data, "accounts", "accounts response"):
-            account_id = _required_text(account, "id", "account")
-            accounts[account_id] = AccountInfo(
-                account_id=account_id,
-                account_name=_required_text(account, "name", "account"),
-                account_type=_required_text(account, "type", "account"),
-            )
-        return accounts
-
-    def fetch_transactions(self, plan_id: str) -> list[Mapping[str, Any]]:
-        """Return all non-pending transactions for the configured YNAB plan."""
-        data = self._get_data(f"plans/{plan_id}/transactions")
-        return _mapping_list(data, "transactions", "transactions response")
-
-    def _get_data(self, path: str) -> Mapping[str, Any]:
-        payload = self._json_get(f"{API_BASE_URL}/{path}", self._headers)
-        data = payload.get("data")
-        if not isinstance(data, dict):
-            raise YnabApiError("YNAB API response did not contain a data object.")
-        return data
-
-
-def _mapping_list(
-    value: Mapping[str, Any], key: str, context: str
-) -> list[Mapping[str, Any]]:
-    items = value.get(key)
-    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
-        raise YnabApiError(f"YNAB {context} did not contain a valid {key} list.")
-    return items
-
-
-def _required_text(value: Mapping[str, Any], key: str, context: str) -> str:
-    text = value.get(key)
-    if not isinstance(text, str) or not text:
-        raise YnabApiError(f"YNAB {context} did not contain a valid {key}.")
-    return text
 
 
 def _parse_unit(group_name: str, prefix: str) -> str | None:
@@ -431,7 +319,7 @@ def prepare_audit_rows(
             skipped["transfers"] += 1
             continue
 
-        transaction_id = _required_text(transaction, "id", "transaction")
+        transaction_id = required_text(transaction, "id", "transaction")
         transaction_date = _parse_date(transaction)
         if transaction_date is None:
             issues.append(f"{transaction_id}: invalid transaction date")
@@ -514,7 +402,7 @@ def prepare_audit_rows(
             if amount is None:
                 issues.append(f"{transaction_id}: invalid amount")
                 continue
-            source_id = _required_text(entry, "id", "transaction entry")
+            source_id = required_text(entry, "id", "transaction entry")
             payee = _text(entry.get("payee_name")) or _text(
                 transaction.get("payee_name")
             )

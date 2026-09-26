@@ -15,19 +15,14 @@ from ynab2sheets.sync import (
     ANNOTATIONS_HEADERS,
     AUDIT_HEADERS,
     TENANCIES_HEADERS,
-    AccountInfo,
     Annotation,
     AuditRow,
-    CategoryInfo,
     Tenancy,
-    YnabApiError,
-    YnabClient,
     accountant_view_values,
     add_arguments,
     audit_sheet_values,
     build_annotations,
     initialize_tenancies_sheet,
-    load_access_token,
     prepare_accountant_rows,
     prepare_audit_rows,
     read_annotations_sheet,
@@ -35,6 +30,7 @@ from ynab2sheets.sync import (
     rebuild_audit_sheet,
     run,
 )
+from ynab2sheets.ynab import AccountInfo, CategoryInfo
 
 
 def test_prepare_audit_rows_filters_and_parses_rental_transactions() -> None:
@@ -260,53 +256,6 @@ def test_sync_arguments_default_to_preview() -> None:
 
     assert parser.parse_args([]).apply is False
     assert parser.parse_args(["--apply"]).apply is True
-
-
-def test_ynab_client_uses_read_only_plan_endpoints() -> None:
-    calls: list[tuple[str, Mapping[str, str]]] = []
-
-    def json_get(url: str, headers: Mapping[str, str]) -> Mapping[str, Any]:
-        calls.append((url, headers))
-        if url.endswith("/categories"):
-            return {
-                "data": {
-                    "category_groups": [
-                        {
-                            "name": "🏠 10 Irene > Main",
-                            "categories": [{"id": "hydro", "name": "Utility > Hydro"}],
-                        }
-                    ]
-                }
-            }
-        if url.endswith("/accounts"):
-            return {
-                "data": {
-                    "accounts": [
-                        {
-                            "id": "credit-card-id",
-                            "name": "T-BMO MC",
-                            "type": "creditCard",
-                        }
-                    ]
-                }
-            }
-        return {"data": {"transactions": []}}
-
-    client = YnabClient("access-token", json_get)
-
-    assert client.fetch_categories("budget-id")["hydro"].group_name.endswith("Main")
-    account = client.fetch_accounts("budget-id")["credit-card-id"]
-    assert account.account_name == "T-BMO MC"
-    assert account.account_type == "creditCard"
-    assert client.fetch_transactions("budget-id") == []
-    assert [url for url, _ in calls] == [
-        "https://api.ynab.com/v1/plans/budget-id/categories",
-        "https://api.ynab.com/v1/plans/budget-id/accounts",
-        "https://api.ynab.com/v1/plans/budget-id/transactions",
-    ]
-    assert all(
-        headers["Authorization"] == "Bearer access-token" for _, headers in calls
-    )
 
 
 def test_run_reports_preflight_without_sheet_changes(tmp_path: Path) -> None:
@@ -813,14 +762,6 @@ def test_prepare_audit_rows_reports_unknown_and_unsupported_accounts() -> None:
         "unknown: unknown account ID not-in-accounts",
         "unsupported: unsupported account type 'mortgage'",
     )
-
-
-def test_load_access_token_rejects_an_empty_file(tmp_path: Path) -> None:
-    token_path = tmp_path / "ynab-token.txt"
-    token_path.touch()
-
-    with pytest.raises(YnabApiError, match="is empty"):
-        load_access_token(token_path)
 
 
 def _settings(**overrides: Any) -> AppConfig:
