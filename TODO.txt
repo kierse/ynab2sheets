@@ -16,3 +16,8 @@ TODO
 FLAGS
 - ignore transaction
 - squash split transactions
+
+Problems
+========
+- tagging is a pain right now. Hard to find row to tag in annotations tab
+- all rows in accountant view are blown away every time. This means manually entered and generated rows can't coexist
