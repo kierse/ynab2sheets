@@ -23,3 +23,7 @@ budget_id = "your-rental-budget-id"
 category_group_prefix = "🏠 10 Irene > "
 ignore_flag = "red"
 squash_split_flag = "blue"
+# Exclude another property's activity from both Audit and Accountant View.
+ignore_category_group_prefixes = []
+# Applies only to Ready-to-Assign transactions, never category-coded expenses.
+ignore_ready_to_assign_payee_ids = []

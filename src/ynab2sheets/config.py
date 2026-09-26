@@ -34,6 +34,8 @@ class AppConfig:
     ynab_category_group_prefix: str
     ynab_ignore_flag: str
     ynab_squash_split_flag: str
+    ynab_ignore_category_group_prefixes: tuple[str, ...] = ()
+    ynab_ignore_ready_to_assign_payee_ids: tuple[str, ...] = ()
 
     def receipt_folder_id(self, year: int) -> str | None:
         """Return the configured receipt folder ID for a calendar year."""
@@ -61,6 +63,18 @@ def _required_string(table: Mapping[str, Any], key: str, section: str) -> str:
     if value is None:
         raise ConfigError(f"{section}.{key} is required.")
     return value
+
+
+def _optional_string_list(
+    table: Mapping[str, Any], key: str, section: str
+) -> tuple[str, ...]:
+    """Return an optional TOML string array, defaulting to an empty tuple."""
+    value = table.get(key, [])
+    if not isinstance(value, list) or any(
+        not isinstance(item, str) or not item for item in value
+    ):
+        raise ConfigError(f"{section}.{key} must be an array of non-empty strings.")
+    return tuple(value)
 
 
 def load_config(path: Path) -> AppConfig:
@@ -112,6 +126,12 @@ def load_config(path: Path) -> AppConfig:
         ),
         ynab_ignore_flag=ignore_flag,
         ynab_squash_split_flag=squash_split_flag,
+        ynab_ignore_category_group_prefixes=_optional_string_list(
+            ynab, "ignore_category_group_prefixes", "ynab"
+        ),
+        ynab_ignore_ready_to_assign_payee_ids=_optional_string_list(
+            ynab, "ignore_ready_to_assign_payee_ids", "ynab"
+        ),
     )
 
 

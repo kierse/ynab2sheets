@@ -43,6 +43,46 @@ squash_split_flag = "blue"
     assert config.receipt_folder_id(2026) == "receipts-folder-id"
     assert config.ynab_access_token_path == Path("/secure/ynab-token.txt")
     assert config.ynab_budget_id == "budget-id"
+    assert config.ynab_ignore_category_group_prefixes == ()
+    assert config.ynab_ignore_ready_to_assign_payee_ids == ()
+
+
+def test_load_config_reads_ynab_configured_exclusions(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(
+        """
+[google]
+credentials_path = "client.json"
+token_path = "token.json"
+
+[ledger]
+spreadsheet_id = "spreadsheet-id"
+sheet = "Ledger"
+
+[drive]
+intake_folder_id = "intake-folder-id"
+
+[receipts.year_folders]
+"2026" = "receipts-folder-id"
+
+[ynab]
+access_token_path = "ynab-token.txt"
+budget_id = "budget-id"
+category_group_prefix = "🏠 10 Irene > "
+ignore_flag = "red"
+squash_split_flag = "blue"
+ignore_category_group_prefixes = ["🏠 Other Property > "]
+ignore_ready_to_assign_payee_ids = ["other-property-payee-id"]
+""".strip(),
+        encoding="utf-8",
+    )
+
+    config = load_config(config_path)
+
+    assert config.ynab_ignore_category_group_prefixes == ("🏠 Other Property > ",)
+    assert config.ynab_ignore_ready_to_assign_payee_ids == (
+        "other-property-payee-id",
+    )
 
 
 def test_load_config_explains_a_missing_file(tmp_path: Path) -> None:

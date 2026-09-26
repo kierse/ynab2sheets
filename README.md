@@ -163,6 +163,10 @@ budget_id = "your-rental-budget-id"
 category_group_prefix = "🏠 10 Irene > "
 ignore_flag = "red"
 squash_split_flag = "blue"
+# Optional permanent exclusions. Matching rows do not enter Audit or Accountant View.
+ignore_category_group_prefixes = ["🏠 Other Property > "]
+# Applies only to transactions categorized Ready to Assign.
+ignore_ready_to_assign_payee_ids = ["another-property-payee-id"]
 ```
 
 Run a preflight with:
@@ -222,6 +226,15 @@ An ordinary split remains multiple Accountant View rows. A split using the
 configured Squash flag becomes one `Main` row only when every included split
 row has the same `Type 1` and `Type 2`; otherwise it is reported as a validation
 issue and omitted from Accountant View until it is corrected.
+
+Configured category-group prefixes permanently exclude matching activity from
+both Audit and Accountant View. Configured Ready-to-Assign payee IDs do the
+same only when the transaction is categorized Ready to Assign; a category-coded
+expense with that payee is still processed. Use `payee-id` to obtain a stable
+payee ID. The sync report always includes exclusion counts; `--verbose` also
+logs each skipped parent/source transaction ID and the matching rule. A category
+group prefix is evaluated per split row; Ready-to-Assign payee exclusions apply
+to the parent transaction.
 
 The initial applied sync may ask you to reauthorize Google Sheets access because
 it needs permission to write these tabs.

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 from collections.abc import Mapping, Sequence
 from datetime import date
 from decimal import Decimal
@@ -17,6 +18,7 @@ from ynab2sheets.sync import (
     TENANCIES_HEADERS,
     Annotation,
     AuditRow,
+    ConfiguredExclusion,
     Tenancy,
     accountant_view_values,
     add_arguments,
@@ -134,6 +136,74 @@ def test_prepare_audit_rows_accepts_a_single_type_category() -> None:
     assert preparation.audit_rows[0].type_1 == "Losses"
     assert preparation.audit_rows[0].type_2 == ""
     assert preparation.report.validation_issues == ()
+
+
+def test_prepare_audit_rows_skips_configured_category_groups_and_ready_to_assign_payees() -> None:
+    categories = {
+        "main-hydro": CategoryInfo(
+            "main-hydro", "🏠 10 Irene > Main", "Utility > Hydro"
+        ),
+        "other-hydro": CategoryInfo(
+            "other-hydro", "🏠 Other Property > Main", "Utility > Hydro"
+        ),
+    }
+    settings = _settings(
+        ynab_ignore_category_group_prefixes=("🏠 Other Property > ",),
+        ynab_ignore_ready_to_assign_payee_ids=("other-property-payee-id",),
+    )
+    transactions = [
+        _transaction(
+            "category-coded-expense",
+            category_id="main-hydro",
+            payee_id="other-property-payee-id",
+        ),
+        _transaction(
+            "ready-to-assign-ignored",
+            amount=1000,
+            category_id=None,
+            category_name="Inflow: Ready to Assign",
+            payee_id="other-property-payee-id",
+        ),
+        _transaction("category-ignored", category_id="other-hydro"),
+        {
+            **_transaction("split", category_id=None, payee_id="parent-payee-id"),
+            "subtransactions": [
+                _subtransaction("split-other", "other-hydro"),
+                _subtransaction("split-keep", "main-hydro"),
+            ],
+        },
+    ]
+
+    preparation = prepare_audit_rows(
+        transactions, categories, _accounts(), (), settings
+    )
+
+    assert [row.source_id for row in preparation.audit_rows] == [
+        "category-coded-expense",
+        "split-keep",
+    ]
+    assert preparation.report.skipped_configured_category_group_prefix == 2
+    assert preparation.report.skipped_configured_ready_to_assign_payee_id == 1
+    assert preparation.report.configured_exclusions == (
+        ConfiguredExclusion(
+            "ready-to-assign-ignored",
+            "ready-to-assign-ignored",
+            "Ready to Assign payee ID",
+            "other-property-payee-id",
+        ),
+        ConfiguredExclusion(
+            "category-ignored",
+            "category-ignored",
+            "category group prefix",
+            "🏠 Other Property > ",
+        ),
+        ConfiguredExclusion(
+            "split",
+            "split-other",
+            "category group prefix",
+            "🏠 Other Property > ",
+        ),
+    )
 
 
 def test_prepare_audit_rows_derives_transaction_type_from_account_type() -> None:
@@ -306,6 +376,46 @@ def test_run_reports_preflight_without_sheet_changes(tmp_path: Path) -> None:
         "Tenancies rows. "
         "Add --apply to write them."
     )
+
+
+def test_run_logs_configured_exclusions_when_verbose(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    token_path = tmp_path / "ynab-token.txt"
+    token_path.write_text("test-token\n", encoding="utf-8")
+    settings = _settings(
+        ynab_access_token_path=token_path,
+        ynab_ignore_category_group_prefixes=("🏠 Other Property > ",),
+    )
+
+    class FakeClient:
+        def fetch_categories(self, plan_id: str) -> dict[str, CategoryInfo]:
+            return {
+                "other-hydro": CategoryInfo(
+                    "other-hydro", "🏠 Other Property > Main", "Utility > Hydro"
+                )
+            }
+
+        def fetch_accounts(self, plan_id: str) -> dict[str, AccountInfo]:
+            return _accounts()
+
+        def fetch_transactions(self, plan_id: str) -> list[Mapping[str, Any]]:
+            return [_transaction("other-transaction", category_id="other-hydro")]
+
+    caplog.set_level(logging.INFO, logger="ynab2sheets.sync")
+    run(
+        argparse.Namespace(settings=settings),
+        writer=lambda _: None,
+        client_factory=lambda token: _fake_client(token, FakeClient()),
+        google_services_factory=lambda _credentials, _token: (object(), object()),
+        tenancy_reader=lambda _service, _spreadsheet, _sheet: (),
+    )
+
+    assert (
+        "Skipped YNAB parent transaction other-transaction "
+        "(source other-transaction): category group prefix matched "
+        "'🏠 Other Property > '"
+    ) in caplog.messages
 
 
 def test_run_apply_rebuilds_all_sync_tabs(tmp_path: Path) -> None:
@@ -793,12 +903,30 @@ def _transaction(transaction_id: str, **overrides: Any) -> Mapping[str, Any]:
         "flag_color": None,
         "account_id": "credit-card-id",
         "account_name": "Credit Card",
+        "payee_id": None,
         "payee_name": "Test Payee",
         "category_id": "main-hydro",
         "category_name": "Utility > Hydro",
         "transfer_account_id": None,
         "deleted": False,
         "subtransactions": [],
+    }
+    transaction.update(overrides)
+    return transaction
+
+
+def _subtransaction(
+    transaction_id: str, category_id: str, **overrides: Any
+) -> Mapping[str, Any]:
+    transaction: dict[str, Any] = {
+        "id": transaction_id,
+        "amount": -1000,
+        "category_id": category_id,
+        "payee_id": None,
+        "payee_name": None,
+        "memo": None,
+        "transfer_account_id": None,
+        "deleted": False,
     }
     transaction.update(overrides)
     return transaction

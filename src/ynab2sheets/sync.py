@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
@@ -31,6 +32,7 @@ ACCOUNT_TRANSACTION_TYPES = {
 READY_TO_ASSIGN_CATEGORY_NAMES = frozenset(
     {"inflow: ready to assign", "income: ready to assign"}
 )
+LOGGER = logging.getLogger(__name__)
 Writer = Callable[[str], None]
 ClientFactory = Callable[[str], "YnabClient"]
 GoogleServicesFactory = Callable[[Path, Path], tuple[Any, Any]]
@@ -138,6 +140,16 @@ class AccountantRow:
 
 
 @dataclass(frozen=True)
+class ConfiguredExclusion:
+    """A transaction entry omitted by one configured permanent ignore rule."""
+
+    parent_transaction_id: str
+    source_id: str
+    reason: str
+    rule: str
+
+
+@dataclass(frozen=True)
 class SyncReport:
     """Counts and validation problems from a YNAB sync preflight."""
 
@@ -151,8 +163,11 @@ class SyncReport:
     skipped_non_rental: int
     skipped_uncategorized: int
     skipped_unmapped_inflows: int
+    skipped_configured_category_group_prefix: int
+    skipped_configured_ready_to_assign_payee_id: int
     accountant_rows: int
     skipped_invalid_squashes: int
+    configured_exclusions: tuple[ConfiguredExclusion, ...]
     validation_issues: tuple[str, ...]
 
 
@@ -214,6 +229,43 @@ def _flag(value: Any) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def _matching_category_group_prefix(
+    category_group_name: str, settings: AppConfig
+) -> str | None:
+    """Return the configured exclusion prefix matching a category group."""
+    return next(
+        (
+            prefix
+            for prefix in settings.ynab_ignore_category_group_prefixes
+            if category_group_name.startswith(prefix)
+        ),
+        None,
+    )
+
+
+def _is_ready_to_assign(transaction: Mapping[str, Any]) -> bool:
+    """Return whether a transaction is categorized as Ready to Assign income."""
+    return (
+        _text(transaction.get("category_name")).casefold()
+        in READY_TO_ASSIGN_CATEGORY_NAMES
+    )
+
+
+def _configured_ready_to_assign_payee_id_is_ignored(
+    transaction: Mapping[str, Any], settings: AppConfig
+) -> str | None:
+    """Return an ignored payee ID only for a Ready to Assign transaction."""
+    if not _is_ready_to_assign(transaction):
+        return None
+    payee_id = transaction.get("payee_id")
+    if (
+        isinstance(payee_id, str)
+        and payee_id in settings.ynab_ignore_ready_to_assign_payee_ids
+    ):
+        return payee_id
+    return None
+
+
 def _prepare_tenancy_income_row(
     transaction: Mapping[str, Any],
     transaction_id: str,
@@ -224,7 +276,7 @@ def _prepare_tenancy_income_row(
 ) -> tuple[AuditRow | None, str | None]:
     """Create an Audit row for a mapped Ready to Assign tenant payment."""
     category_name = _text(transaction.get("category_name"))
-    if category_name.casefold() not in READY_TO_ASSIGN_CATEGORY_NAMES:
+    if not _is_ready_to_assign(transaction):
         return None, None
 
     amount = _milliunits_to_decimal(transaction.get("amount"))
@@ -290,6 +342,7 @@ def prepare_audit_rows(
     """Filter and normalize YNAB data into future Audit rows without writing it."""
     rows: list[AuditRow] = []
     issues: list[str] = []
+    configured_exclusions: list[ConfiguredExclusion] = []
     skipped = {
         "deleted": 0,
         "unapproved": 0,
@@ -299,6 +352,8 @@ def prepare_audit_rows(
         "non_rental": 0,
         "uncategorized": 0,
         "unmapped_inflows": 0,
+        "configured_category_group_prefix": 0,
+        "configured_ready_to_assign_payee_id": 0,
     }
 
     for transaction in transactions:
@@ -334,6 +389,20 @@ def prepare_audit_rows(
         )
         is_split = bool(subtransactions)
         if not is_split:
+            ignored_payee_id = _configured_ready_to_assign_payee_id_is_ignored(
+                transaction, settings
+            )
+            if ignored_payee_id is not None:
+                skipped["configured_ready_to_assign_payee_id"] += 1
+                configured_exclusions.append(
+                    ConfiguredExclusion(
+                        transaction_id,
+                        transaction_id,
+                        "Ready to Assign payee ID",
+                        ignored_payee_id,
+                    )
+                )
+                continue
             income_row, income_issue = _prepare_tenancy_income_row(
                 transaction,
                 transaction_id,
@@ -362,6 +431,7 @@ def prepare_audit_rows(
             if entry.get("transfer_account_id") is not None:
                 skipped["transfers"] += 1
                 continue
+            source_id = required_text(entry, "id", "transaction entry")
             category_id = entry.get("category_id")
             if not isinstance(category_id, str) or not category_id:
                 skipped["uncategorized"] += 1
@@ -369,6 +439,20 @@ def prepare_audit_rows(
             category = categories.get(category_id)
             if category is None:
                 issues.append(f"{transaction_id}: unknown category ID {category_id}")
+                continue
+            ignored_category_group_prefix = _matching_category_group_prefix(
+                category.group_name, settings
+            )
+            if ignored_category_group_prefix is not None:
+                skipped["configured_category_group_prefix"] += 1
+                configured_exclusions.append(
+                    ConfiguredExclusion(
+                        transaction_id,
+                        source_id,
+                        "category group prefix",
+                        ignored_category_group_prefix,
+                    )
+                )
                 continue
             unit = _parse_unit(
                 category.group_name, settings.ynab_category_group_prefix
@@ -402,7 +486,6 @@ def prepare_audit_rows(
             if amount is None:
                 issues.append(f"{transaction_id}: invalid amount")
                 continue
-            source_id = required_text(entry, "id", "transaction entry")
             payee = _text(entry.get("payee_name")) or _text(
                 transaction.get("payee_name")
             )
@@ -447,8 +530,15 @@ def prepare_audit_rows(
         skipped_non_rental=skipped["non_rental"],
         skipped_uncategorized=skipped["uncategorized"],
         skipped_unmapped_inflows=skipped["unmapped_inflows"],
+        skipped_configured_category_group_prefix=skipped[
+            "configured_category_group_prefix"
+        ],
+        skipped_configured_ready_to_assign_payee_id=skipped[
+            "configured_ready_to_assign_payee_id"
+        ],
         accountant_rows=0,
         skipped_invalid_squashes=0,
+        configured_exclusions=tuple(configured_exclusions),
         validation_issues=tuple(issues),
     )
     return SyncPreparation(audit_rows=tuple(rows), report=report)
@@ -499,6 +589,14 @@ def run(
         skipped_invalid_squashes=len(squash_issues),
         validation_issues=preparation.report.validation_issues + squash_issues,
     )
+    for exclusion in report.configured_exclusions:
+        LOGGER.info(
+            "Skipped YNAB parent transaction %s (source %s): %s matched %r",
+            exclusion.parent_transaction_id,
+            exclusion.source_id,
+            exclusion.reason,
+            exclusion.rule,
+        )
     _write_report(report, writer)
     if not getattr(args, "apply", False):
         writer(
@@ -569,6 +667,14 @@ def _write_report(report: SyncReport, writer: Writer) -> None:
     writer(f"Skipped non-rental categories: {report.skipped_non_rental}")
     writer(f"Skipped uncategorized: {report.skipped_uncategorized}")
     writer(f"Skipped unmatched tenant inflows: {report.skipped_unmapped_inflows}")
+    writer(
+        "Skipped configured category-group prefixes: "
+        f"{report.skipped_configured_category_group_prefix}"
+    )
+    writer(
+        "Skipped configured Ready-to-Assign payee IDs: "
+        f"{report.skipped_configured_ready_to_assign_payee_id}"
+    )
     writer(f"Accountant View rows: {report.accountant_rows}")
     writer(f"Skipped invalid squashes: {report.skipped_invalid_squashes}")
     if report.validation_issues:
