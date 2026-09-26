@@ -57,7 +57,8 @@ def build_parser() -> argparse.ArgumentParser:
     sync_parser.set_defaults(handler=sync.run)
 
     payee_id_parser = subcommands.add_parser(
-        "payee-id", help="Print the YNAB ID for an exact payee name."
+        "payee-id",
+        help="Resolve an exact payee name and print its stable YNAB payee ID.",
     )
     payee_id.add_arguments(payee_id_parser)
     payee_id_parser.set_defaults(handler=payee_id.run)

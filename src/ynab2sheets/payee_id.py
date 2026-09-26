@@ -20,12 +20,16 @@ class PayeeIdError(ValueError):
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     """Register arguments for resolving an exact YNAB payee name."""
+    parser.description = (
+        "Resolve an exact active YNAB payee name and print its stable payee ID "
+        "to standard output."
+    )
     parser.add_argument(
         "--create",
         action="store_true",
-        help="Create the payee when no exact active payee name exists.",
+        help="Create a missing payee, then print its new ID.",
     )
-    parser.add_argument("name", help="Exact YNAB payee name to resolve.")
+    parser.add_argument("name", help="Exact active YNAB payee name to resolve.")
 
 
 def run(

@@ -66,4 +66,6 @@ def test_payee_id_is_available_as_a_subcommand(
         main(["payee-id", "--help"])
 
     assert exit_status.value.code == 0
-    assert "usage: ynab2sheets payee-id" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "usage: ynab2sheets payee-id" in output
+    assert "print its stable payee ID" in output
