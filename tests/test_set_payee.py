@@ -91,7 +91,6 @@ def test_run_applies_only_transactions_that_need_a_payee_change(tmp_path: Path) 
         ("budget-id", "canonical-payee-id", ("needs-change",)),
     ]
     assert messages == [
-        "WOULD SET PAYEE needs-change: 'Old Payee' -> 'Canonical Payee'",
         "UPDATED PAYEE needs-change: 'Old Payee' -> 'Canonical Payee'",
         "Updated payee on 1 transaction(s) in YNAB.",
     ]
@@ -195,9 +194,7 @@ def test_run_reports_ynab_update_errors_without_claiming_success(tmp_path: Path)
     )
 
     assert result == 1
-    assert messages == [
-        "WOULD SET PAYEE transaction-1: 'Old Payee' -> 'Canonical Payee'"
-    ]
+    assert messages == []
     assert errors == ["YNAB API returned HTTP 403."]
 
 

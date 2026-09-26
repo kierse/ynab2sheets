@@ -74,8 +74,8 @@ def run(
                 f"{target_payee_name!r}."
             )
             return 0
-        _write_changes(changes, target_payee_name, "WOULD SET PAYEE", writer)
         if not args.apply:
+            _write_changes(changes, target_payee_name, "WOULD SET PAYEE", writer)
             writer(
                 f"Preview only. Add --apply to update {len(changes)} "
                 "transaction(s) in YNAB."
