@@ -190,16 +190,18 @@ assignment after a tenant moves out:
 
 | Payee | Unit | Start Date | End Date |
 | --- | --- | --- | --- |
-| Joe Blow | 01 | 2025-01-01 | 2026-08-31 |
-| Betty Boop | 01 | 2026-09-01 | |
+| Joe Blow | 1 | 2025-01-01 | 2026-08-31 |
+| Betty Boop | 1 | 2026-09-01 | |
 
-Dates must use `YYYY-MM-DD`; `Main` and `01` through `04` are valid units. A
-payee's date ranges must not overlap. The tab is read on every sync, including a
-dry run, and is never cleared or rewritten. An applied sync creates it with the
-header row if it is missing. Add the relevant rows and run sync again. A
-positive Ready-to-Assign deposit with no effective matching tenancy is reported
-and omitted rather than guessed. Its generated Audit row uses `Income` for
-Type 1, a blank Type 2, the tenant's original payee, and the YNAB memo unchanged.
+Dates must use `YYYY-MM-DD`; use `Main` or a unit number from `1` through `4`.
+The tool accepts a leading zero in the input, such as `01`, but always writes
+unit numbers as `1` through `4`. A payee's date ranges must not overlap. The tab
+is read on every sync, including a dry run, and is never cleared or rewritten.
+An applied sync creates it with the header row if it is missing. Add the relevant
+rows and run sync again. A positive Ready-to-Assign deposit with no effective
+matching tenancy is reported and omitted rather than guessed. Its generated
+Audit row uses `Income` for Type 1, a blank Type 2, the tenant's original payee,
+and the YNAB memo unchanged.
 
 Add `--apply` to create or fully rebuild three tool-owned tabs:
 

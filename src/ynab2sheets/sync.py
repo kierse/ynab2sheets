@@ -282,8 +282,13 @@ def _parse_unit(group_name: str, prefix: str) -> str | None:
     suffix = group_name.removeprefix(prefix)
     if suffix == "Main":
         return "Main"
-    if suffix in {"Unit 01", "Unit 02", "Unit 03", "Unit 04"}:
-        return suffix[-2:]
+    if suffix.startswith("Unit "):
+        try:
+            unit = int(suffix.removeprefix("Unit "))
+        except ValueError:
+            return ""
+        if 1 <= unit <= 4:
+            return str(unit)
     return ""
 
 
@@ -958,7 +963,7 @@ def read_tenancies_sheet(
         if not any(_row_text(row, index) for index in range(4)):
             continue
         payee = _row_text(row, 0)
-        unit = _row_text(row, 1)
+        unit = _normalize_tenancy_unit(row, row_number, sheet_name)
         start_date = _parse_tenancy_date(_row_text(row, 2), sheet_name, row_number)
         end_date_text = _row_text(row, 3)
         end_date = (
@@ -968,10 +973,6 @@ def read_tenancies_sheet(
         )
         if not payee:
             raise ValueError(f"{sheet_name!r} row {row_number} has no payee.")
-        if unit not in {"Main", "01", "02", "03", "04"}:
-            raise ValueError(
-                f"{sheet_name!r} row {row_number} has invalid unit {unit!r}."
-            )
         if end_date is not None and end_date < start_date:
             raise ValueError(
                 f"{sheet_name!r} row {row_number} ends before it starts."
@@ -980,6 +981,32 @@ def read_tenancies_sheet(
 
     _validate_tenancy_ranges(tenancies, sheet_name)
     return tuple(tenancies)
+
+
+def _normalize_tenancy_unit(row: list[Any], row_number: int, sheet_name: str) -> str:
+    """Return one canonical tenancy unit from a forgiving Sheets cell value."""
+    value = row[1] if len(row) > 1 else ""
+    if isinstance(value, bool):
+        value = ""
+    if isinstance(value, int):
+        value = str(value)
+    elif isinstance(value, float) and value.is_integer():
+        value = str(int(value))
+    if not isinstance(value, str):
+        value = ""
+    normalized = value.strip()
+    if normalized.casefold() == "main":
+        return "Main"
+    try:
+        unit = int(normalized)
+    except ValueError:
+        unit = 0
+    if 1 <= unit <= 4:
+        return str(unit)
+    raise ValueError(
+        f"{sheet_name!r} row {row_number} has invalid unit {value!r}. "
+        "Use Main or a number from 1 to 4."
+    )
 
 
 def _parse_tenancy_date(value: str, sheet_name: str, row_number: int) -> date:

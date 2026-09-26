@@ -103,7 +103,7 @@ def test_prepare_audit_rows_filters_and_parses_rental_transactions() -> None:
     assert hydro.account_type == "creditCard"
     assert split_01.parent_transaction_id == "split"
     assert split_01.source_id == "split-01"
-    assert split_01.unit == "01"
+    assert split_01.unit == "1"
     assert split_01.payee == "Test Payee"
     assert split_01.memo == "Parent memo"
     assert split_01.is_split is True
@@ -190,8 +190,8 @@ def test_prepare_audit_rows_includes_ready_to_assign_income_using_tenancy_histor
         ),
     ]
     tenancies = (
-        Tenancy("Joe Blow", "01", date(2025, 1, 1), date(2026, 8, 31)),
-        Tenancy("Betty Boop", "01", date(2026, 9, 1), None),
+        Tenancy("Joe Blow", "1", date(2025, 1, 1), date(2026, 8, 31)),
+        Tenancy("Betty Boop", "1", date(2026, 9, 1), None),
     )
 
     preparation = prepare_audit_rows(
@@ -199,14 +199,14 @@ def test_prepare_audit_rows_includes_ready_to_assign_income_using_tenancy_histor
     )
 
     joe_rent, betty_rent = preparation.audit_rows
-    assert joe_rent.unit == "01"
+    assert joe_rent.unit == "1"
     assert joe_rent.payee == "Joe Blow"
     assert joe_rent.type_1 == "Income"
     assert joe_rent.type_2 == ""
     assert joe_rent.amount == Decimal(1500)
     assert joe_rent.memo == "Parent memo"
     assert joe_rent.category_name == "Inflow: Ready to Assign"
-    assert betty_rent.unit == "01"
+    assert betty_rent.unit == "1"
     assert betty_rent.payee == "Betty Boop"
     assert preparation.report.validation_issues == ()
 
@@ -479,14 +479,14 @@ def test_prepare_accountant_rows_squashes_matching_categories_to_main() -> None:
         _audit_row(
             "squashed",
             source_id="squashed-01",
-            unit="01",
+            unit="1",
             amount=Decimal(-10),
             squash_split=True,
         ),
         _audit_row(
             "squashed",
             source_id="squashed-02",
-            unit="02",
+            unit="2",
             amount=Decimal(-20),
             squash_split=True,
         ),
@@ -626,8 +626,8 @@ def test_read_tenancies_sheet_reads_historical_records() -> None:
     tenancies = read_tenancies_sheet(service, "spreadsheet-id", "Tenancies")
 
     assert tenancies == (
-        Tenancy("Joe Blow", "01", date(2025, 1, 1), date(2026, 8, 31)),
-        Tenancy("Betty Boop", "01", date(2026, 9, 1), None),
+        Tenancy("Joe Blow", "1", date(2025, 1, 1), date(2026, 8, 31)),
+        Tenancy("Betty Boop", "1", date(2026, 9, 1), None),
     )
     assert service.value_get_requests == [
         {
@@ -636,6 +636,22 @@ def test_read_tenancies_sheet_reads_historical_records() -> None:
             "majorDimension": "ROWS",
         }
     ]
+
+
+def test_read_tenancies_sheet_normalizes_flexible_unit_values() -> None:
+    service = _FakeSheetsService(
+        existing_sheet_names=["Tenancies"],
+        tenancy_values=[
+            list(TENANCIES_HEADERS),
+            ["One", "1", "2026-01-01", ""],
+            ["Two", "02", "2026-01-01", ""],
+            ["Three", "MAIN", "2026-01-01", ""],
+        ],
+    )
+
+    tenancies = read_tenancies_sheet(service, "spreadsheet-id", "Tenancies")
+
+    assert [tenancy.unit for tenancy in tenancies] == ["1", "2", "Main"]
 
 
 def test_read_tenancies_sheet_rejects_overlapping_payee_dates() -> None:
