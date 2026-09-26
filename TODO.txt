@@ -21,3 +21,4 @@ Problems
 ========
 - tagging is a pain right now. Hard to find row to tag in annotations tab
 - all rows in accountant view are blown away every time. This means manually entered and generated rows can't coexist
+- I'd like to format the accountant view in sheets. How can I do that if everything is blown away on every sync? Does formatting survive?
