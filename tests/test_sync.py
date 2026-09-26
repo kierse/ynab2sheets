@@ -309,6 +309,27 @@ def test_prepare_audit_rows_keeps_ready_to_assign_income_without_tenancy_in_audi
     )
 
 
+def test_prepare_audit_rows_reports_date_and_amount_for_nonpositive_inflow() -> None:
+    transaction = _transaction(
+        "nonpositive-inflow",
+        amount=-1250,
+        account_id="chequing-id",
+        category_id=None,
+        category_name="Inflow: Ready to Assign",
+    )
+
+    preparation = prepare_audit_rows(
+        [transaction], {}, _accounts(), (), _settings()
+    )
+
+    assert preparation.audit_rows == ()
+    expected_issue = (
+        "nonpositive-inflow: Ready to Assign inflow on 2026-09-22 is -$1.25; "
+        "it must be positive"
+    )
+    assert preparation.report.validation_issues == (expected_issue,)
+
+
 def test_prepare_audit_rows_ignores_non_rental_mortgage_activity() -> None:
     categories = {
         "personal": CategoryInfo("personal", "Personal", "Food > Groceries")

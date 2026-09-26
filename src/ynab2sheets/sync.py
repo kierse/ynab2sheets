@@ -287,7 +287,14 @@ def _prepare_tenancy_income_row(
     if amount is None:
         return None, f"{transaction_id}: invalid Ready to Assign inflow amount"
     if amount <= 0:
-        return None, f"{transaction_id}: Ready to Assign inflow must be positive"
+        amount_text = f"${abs(amount):,.2f}"
+        if amount < 0:
+            amount_text = f"-{amount_text}"
+        issue = (
+            f"{transaction_id}: Ready to Assign inflow on "
+            f"{transaction_date.isoformat()} is {amount_text}; it must be positive"
+        )
+        return None, issue
 
     account, transaction_type, account_issue = _classify_account(
         transaction_id, transaction, accounts
