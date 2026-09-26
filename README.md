@@ -232,6 +232,27 @@ ynab2sheets sync --apply
 
 `sync` does not yet create receipt links or match/move receipt files.
 
+## Resolve a YNAB payee ID
+
+`ynab2sheets payee-id` prints the stable YNAB ID for one exact active,
+non-transfer payee name. It writes only the ID to standard output, so it can be
+used safely with shell command substitution:
+
+```sh
+payee_id=$(ynab2sheets payee-id "Home Depot")
+```
+
+If no exact payee exists, the command fails without changing YNAB. To explicitly
+create a missing payee and print its ID, add `--create`:
+
+```sh
+payee_id=$(ynab2sheets payee-id --create "New Vendor")
+```
+
+`--create` performs the creation immediately; it is the explicit authorization
+for this narrowly scoped YNAB write. Errors are written to standard error, so a
+failed command cannot silently supply an error message as a payee ID.
+
 ## Commands
 
 All operations use the single `ynab2sheets` entry point:
@@ -241,4 +262,5 @@ ynab2sheets rename ...  Preview or apply receipt filename changes.
 ynab2sheets intake ...  Interactively prepare receipts in a Drive intake folder.
 ynab2sheets upload ...  Prepare and upload local receipts to that folder.
 ynab2sheets sync        Preview or rebuild Audit, Annotations, and Accountant View.
+ynab2sheets payee-id    Print or explicitly create a YNAB payee ID.
 ```

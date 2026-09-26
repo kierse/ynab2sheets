@@ -7,7 +7,7 @@ import logging
 from collections.abc import Callable
 from pathlib import Path
 
-from ynab2sheets import intake, rename_receipts, sync, upload
+from ynab2sheets import intake, payee_id, rename_receipts, sync, upload
 from ynab2sheets.config import DEFAULT_CONFIG_PATH, ConfigError, load_config
 
 CommandHandler = Callable[[argparse.Namespace], int]
@@ -55,6 +55,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sync.add_arguments(sync_parser)
     sync_parser.set_defaults(handler=sync.run)
+
+    payee_id_parser = subcommands.add_parser(
+        "payee-id", help="Print the YNAB ID for an exact payee name."
+    )
+    payee_id.add_arguments(payee_id_parser)
+    payee_id_parser.set_defaults(handler=payee_id.run)
 
     return parser
 
