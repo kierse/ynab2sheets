@@ -36,6 +36,7 @@ class AppConfig:
     ynab_squash_split_flag: str
     ynab_ignore_category_group_prefixes: tuple[str, ...] = ()
     ynab_ignore_ready_to_assign_payee_ids: tuple[str, ...] = ()
+    ynab_ready_to_assign_category_names: tuple[str, ...] = ()
 
     def receipt_folder_id(self, year: int) -> str | None:
         """Return the configured receipt folder ID for a calendar year."""
@@ -131,6 +132,9 @@ def load_config(path: Path) -> AppConfig:
         ),
         ynab_ignore_ready_to_assign_payee_ids=_optional_string_list(
             ynab, "ignore_ready_to_assign_payee_ids", "ynab"
+        ),
+        ynab_ready_to_assign_category_names=_optional_string_list(
+            ynab, "ready_to_assign_category_names", "ynab"
         ),
     )
 

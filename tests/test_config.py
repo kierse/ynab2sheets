@@ -45,6 +45,7 @@ squash_split_flag = "blue"
     assert config.ynab_budget_id == "budget-id"
     assert config.ynab_ignore_category_group_prefixes == ()
     assert config.ynab_ignore_ready_to_assign_payee_ids == ()
+    assert config.ynab_ready_to_assign_category_names == ()
 
 
 def test_load_config_reads_ynab_configured_exclusions(tmp_path: Path) -> None:
@@ -73,6 +74,7 @@ ignore_flag = "red"
 squash_split_flag = "blue"
 ignore_category_group_prefixes = ["🏠 Other Property > "]
 ignore_ready_to_assign_payee_ids = ["other-property-payee-id"]
+ready_to_assign_category_names = ["Ready to assign: Contingency"]
 """.strip(),
         encoding="utf-8",
     )
@@ -82,6 +84,9 @@ ignore_ready_to_assign_payee_ids = ["other-property-payee-id"]
     assert config.ynab_ignore_category_group_prefixes == ("🏠 Other Property > ",)
     assert config.ynab_ignore_ready_to_assign_payee_ids == (
         "other-property-payee-id",
+    )
+    assert config.ynab_ready_to_assign_category_names == (
+        "Ready to assign: Contingency",
     )
 
 

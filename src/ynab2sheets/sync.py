@@ -29,7 +29,7 @@ ACCOUNT_TRANSACTION_TYPES = {
     "cash": "Debit",
     "creditCard": "Credit",
 }
-READY_TO_ASSIGN_CATEGORY_NAMES = frozenset(
+BUILT_IN_READY_TO_ASSIGN_CATEGORY_NAMES = frozenset(
     {"inflow: ready to assign", "income: ready to assign"}
 )
 LOGGER = logging.getLogger(__name__)
@@ -247,11 +247,15 @@ def _matching_category_group_prefix(
     )
 
 
-def _is_ready_to_assign(transaction: Mapping[str, Any]) -> bool:
+def _is_ready_to_assign(transaction: Mapping[str, Any], settings: AppConfig) -> bool:
     """Return whether a transaction is categorized as Ready to Assign income."""
-    return (
-        _text(transaction.get("category_name")).casefold()
-        in READY_TO_ASSIGN_CATEGORY_NAMES
+    category_name = _text(transaction.get("category_name")).casefold()
+    return category_name in (
+        BUILT_IN_READY_TO_ASSIGN_CATEGORY_NAMES
+        | frozenset(
+            category_name.casefold()
+            for category_name in settings.ynab_ready_to_assign_category_names
+        )
     )
 
 
@@ -259,7 +263,7 @@ def _configured_ready_to_assign_payee_id_is_ignored(
     transaction: Mapping[str, Any], settings: AppConfig
 ) -> str | None:
     """Return an ignored payee ID only for a Ready to Assign transaction."""
-    if not _is_ready_to_assign(transaction):
+    if not _is_ready_to_assign(transaction, settings):
         return None
     payee_id = transaction.get("payee_id")
     if (
@@ -277,10 +281,11 @@ def _prepare_tenancy_income_row(
     cleared: str,
     accounts: Mapping[str, AccountInfo],
     tenancies: Sequence[Tenancy],
+    settings: AppConfig,
 ) -> tuple[AuditRow | None, str | None]:
     """Create an Audit row for a Ready to Assign tenant payment."""
     category_name = _text(transaction.get("category_name"))
-    if not _is_ready_to_assign(transaction):
+    if not _is_ready_to_assign(transaction, settings):
         return None, None
 
     amount = _milliunits_to_decimal(transaction.get("amount"))
@@ -426,6 +431,7 @@ def prepare_audit_rows(
                 cleared,
                 accounts,
                 tenancies,
+                settings,
             )
             if income_row is not None:
                 rows.append(income_row)
