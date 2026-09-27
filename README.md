@@ -175,9 +175,10 @@ Run a preflight with:
 ynab2sheets sync
 ```
 
-It fetches YNAB accounts, categories, and non-pending transactions, then keeps
-only approved, cleared or reconciled entries in a category group beginning with
-the configured prefix. It also recognizes positive `Inflow: Ready to Assign`
+It fetches YNAB accounts, categories, and non-pending transactions from the
+budget's first month onward, then keeps only approved, cleared or reconciled
+entries in a category group beginning with the configured prefix. It also
+recognizes positive `Inflow: Ready to Assign`
 deposits when a matching tenant is configured in the `Tenancies` tab. Each
 prospective Audit row includes its YNAB account and a transaction type derived
 from the account type: checking, savings, and cash are `Debit`; credit cards are

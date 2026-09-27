@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 API_BASE_URL = "https://api.ynab.com/v1"
@@ -141,8 +143,10 @@ class YnabClient:
         return accounts
 
     def fetch_transactions(self, plan_id: str) -> list[Mapping[str, Any]]:
-        """Return all non-pending transactions for the configured YNAB plan."""
-        data = self._get_data(f"plans/{plan_id}/transactions")
+        """Return all non-pending transactions from the plan's first month."""
+        first_month = self._fetch_plan_first_month(plan_id)
+        query = urlencode({"since_date": first_month.isoformat()})
+        data = self._get_data(f"plans/{plan_id}/transactions?{query}")
         return _mapping_list(data, "transactions", "transactions response")
 
     def fetch_payees(self, plan_id: str) -> list[Mapping[str, Any]]:
@@ -178,6 +182,20 @@ class YnabClient:
     def _get_data(self, path: str) -> Mapping[str, Any]:
         payload = self._json_get(f"{API_BASE_URL}/{path}", self._headers)
         return _response_data(payload)
+
+    def _fetch_plan_first_month(self, plan_id: str) -> date:
+        """Return the earliest month available in the configured YNAB plan."""
+        data = self._get_data(f"plans/{plan_id}")
+        plan = data.get("plan")
+        if not isinstance(plan, Mapping):
+            raise YnabApiError("YNAB plan response did not contain a plan object.")
+        first_month = required_text(plan, "first_month", "plan")
+        try:
+            return date.fromisoformat(first_month)
+        except ValueError as error:
+            raise YnabApiError(
+                "YNAB plan response did not contain a valid first_month date."
+            ) from error
 
     def _post_data(self, path: str, body: JsonResponse) -> Mapping[str, Any]:
         payload = self._json_post(f"{API_BASE_URL}/{path}", self._headers, body)

@@ -37,6 +37,8 @@ def test_ynab_client_uses_read_only_plan_endpoints() -> None:
                     ]
                 }
             }
+        if url.endswith("/plans/budget-id"):
+            return {"data": {"plan": {"first_month": "2024-01-01"}}}
         return {"data": {"transactions": []}}
 
     client = YnabClient("access-token", json_get)
@@ -49,7 +51,8 @@ def test_ynab_client_uses_read_only_plan_endpoints() -> None:
     assert [url for url, _ in calls] == [
         "https://api.ynab.com/v1/plans/budget-id/categories",
         "https://api.ynab.com/v1/plans/budget-id/accounts",
-        "https://api.ynab.com/v1/plans/budget-id/transactions",
+        "https://api.ynab.com/v1/plans/budget-id",
+        "https://api.ynab.com/v1/plans/budget-id/transactions?since_date=2024-01-01",
     ]
     assert all(
         headers["Authorization"] == "Bearer access-token" for _, headers in calls
