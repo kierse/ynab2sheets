@@ -2,6 +2,10 @@ TODO
 ====
 - use a YNAB tag to indicate that an approved transaction should NOT be synced to the sheet
 
+- If full-history YNAB syncs become slow, add a local cache using YNAB's
+  changed-transactions API. Continue rebuilding Audit and Accountant View from
+  the complete cached dataset so changed tenancies, tags, and rules apply to all history.
+
 - Receipt inbox workflow:
   - Upload new receipts to a dedicated Drive inbox folder.
   - During sync, match inbox receipts to YNAB transactions using amount, normalized
