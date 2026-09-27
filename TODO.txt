@@ -13,6 +13,8 @@ TODO
   - Store the YNAB transaction ID with the ledger row and receipt metadata so later
     syncs retain the association after files are renamed or moved.
 
+- remove ignored group filter. I should be able to use the expected group prefix
+
 FLAGS
 - ignore transaction
 - squash split transactions
