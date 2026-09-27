@@ -11,7 +11,7 @@ from ynab2sheets.set_payee import add_arguments, run
 from ynab2sheets.ynab import YnabApiError
 
 
-def test_add_arguments_accepts_apply_payee_and_transaction_ids() -> None:
+def test_add_arguments_accepts_apply_payee_and_source_ids() -> None:
     parser = argparse.ArgumentParser()
     add_arguments(parser)
 
@@ -21,7 +21,7 @@ def test_add_arguments_accepts_apply_payee_and_transaction_ids() -> None:
 
     assert args.apply is True
     assert args.payee_id == "canonical-payee-id"
-    assert args.transaction_ids == ["transaction-1", "transaction-2"]
+    assert args.source_ids == ["transaction-1", "transaction-2"]
 
 
 def test_run_previews_validated_payee_updates_without_writing(tmp_path: Path) -> None:
@@ -80,7 +80,7 @@ def test_run_applies_only_transactions_that_need_a_payee_change(tmp_path: Path) 
             return transaction_ids
 
     result = run(
-        _args(_settings(tmp_path), apply=True, transaction_ids=["already-set", "needs-change"]),
+        _args(_settings(tmp_path), apply=True, source_ids=["already-set", "needs-change"]),
         writer=messages.append,
         error_writer=lambda message: pytest.fail(message),
         client_factory=lambda token: _fake_client(token, FakeClient()),
@@ -96,21 +96,45 @@ def test_run_applies_only_transactions_that_need_a_payee_change(tmp_path: Path) 
     ]
 
 
-@pytest.mark.parametrize(
-    ("transaction_ids", "expected_error"),
-    [
+def test_run_previews_split_parent_update_from_a_child_source_id(tmp_path: Path) -> None:
+    messages: list[str] = []
+
+    class FakeClient:
+        def fetch_payees(self, budget_id: str) -> list[dict[str, Any]]:
+            return [_payee("canonical-payee-id", "Canonical Payee")]
+
+        def fetch_transactions(self, budget_id: str) -> list[dict[str, Any]]:
+            return [
+                {
+                    **_transaction("parent", "Old Payee"),
+                    "subtransactions": [{"id": "child"}],
+                }
+            ]
+
+        def update_transactions_payee(
+            self, budget_id: str, payee_id: str, transaction_ids: tuple[str, ...]
+        ) -> tuple[str, ...]:
+            pytest.fail("Preview must not update YNAB.")
+
+    result = run(
+        _args(_settings(tmp_path), source_ids=["child"]),
+        writer=messages.append,
+        error_writer=lambda message: pytest.fail(message),
+        client_factory=lambda token: _fake_client(token, FakeClient()),
+    )
+
+    assert result == 0
+    assert messages == [
         (
-            ["parent"],
-            "parent: split transactions are not supported.",
+            "WOULD SET PARENT PAYEE parent (split; child payees unchanged; "
+            "selected via split row child): 'Old Payee' -> 'Canonical Payee'"
         ),
-        (
-            ["child"],
-            "child: is a split subtransaction of parent; split transactions are not supported.",
-        ),
-    ],
-)
-def test_run_rejects_split_parent_and_child_ids(
-    tmp_path: Path, transaction_ids: list[str], expected_error: str
+        "Preview only. Add --apply to update 1 transaction(s) in YNAB.",
+    ]
+
+
+def test_run_rejects_a_split_parent_id_instead_of_an_audit_source_id(
+    tmp_path: Path,
 ) -> None:
     errors: list[str] = []
 
@@ -129,17 +153,57 @@ def test_run_rejects_split_parent_and_child_ids(
         def update_transactions_payee(
             self, budget_id: str, payee_id: str, transaction_ids: tuple[str, ...]
         ) -> tuple[str, ...]:
-            pytest.fail("Split transaction validation must prevent updates.")
+            pytest.fail("Invalid source input must prevent updates.")
 
     result = run(
-        _args(_settings(tmp_path), apply=True, transaction_ids=transaction_ids),
+        _args(_settings(tmp_path), apply=True, source_ids=["parent"]),
         writer=lambda message: pytest.fail(message),
         error_writer=errors.append,
         client_factory=lambda token: _fake_client(token, FakeClient()),
     )
 
     assert result == 1
-    assert errors == [expected_error]
+    assert errors == [
+        "parent: identifies a split parent; use one of its Audit Source IDs instead."
+    ]
+
+
+def test_run_updates_a_split_parent_once_when_given_multiple_source_ids(
+    tmp_path: Path,
+) -> None:
+    update_calls: list[tuple[str, str, tuple[str, ...]]] = []
+
+    class FakeClient:
+        def fetch_payees(self, budget_id: str) -> list[dict[str, Any]]:
+            return [_payee("canonical-payee-id", "Canonical Payee")]
+
+        def fetch_transactions(self, budget_id: str) -> list[dict[str, Any]]:
+            return [
+                {
+                    **_transaction("parent", "Old Payee"),
+                    "subtransactions": [{"id": "child-1"}, {"id": "child-2"}],
+                }
+            ]
+
+        def update_transactions_payee(
+            self, budget_id: str, payee_id: str, transaction_ids: tuple[str, ...]
+        ) -> tuple[str, ...]:
+            update_calls.append((budget_id, payee_id, transaction_ids))
+            return transaction_ids
+
+    result = run(
+        _args(
+            _settings(tmp_path),
+            apply=True,
+            source_ids=["child-1", "child-2"],
+        ),
+        writer=lambda message: None,
+        error_writer=lambda message: pytest.fail(message),
+        client_factory=lambda token: _fake_client(token, FakeClient()),
+    )
+
+    assert result == 0
+    assert update_calls == [("budget-id", "canonical-payee-id", ("parent",))]
 
 
 def test_run_rejects_an_unknown_target_payee_before_updating(tmp_path: Path) -> None:
@@ -158,7 +222,7 @@ def test_run_rejects_an_unknown_target_payee_before_updating(tmp_path: Path) -> 
             pytest.fail("An unknown target payee must prevent updates.")
 
     result = run(
-        _args(_settings(tmp_path), apply=True, transaction_ids=["transaction-1"]),
+        _args(_settings(tmp_path), apply=True, source_ids=["transaction-1"]),
         writer=lambda message: pytest.fail(message),
         error_writer=errors.append,
         client_factory=lambda token: _fake_client(token, FakeClient()),
@@ -187,7 +251,7 @@ def test_run_reports_ynab_update_errors_without_claiming_success(tmp_path: Path)
             raise YnabApiError("YNAB API returned HTTP 403.")
 
     result = run(
-        _args(_settings(tmp_path), apply=True, transaction_ids=["transaction-1"]),
+        _args(_settings(tmp_path), apply=True, source_ids=["transaction-1"]),
         writer=messages.append,
         error_writer=errors.append,
         client_factory=lambda token: _fake_client(token, FakeClient()),
@@ -202,12 +266,12 @@ def _args(
     settings: AppConfig,
     *,
     apply: bool = False,
-    transaction_ids: list[str] | None = None,
+    source_ids: list[str] | None = None,
 ) -> argparse.Namespace:
     return argparse.Namespace(
         apply=apply,
         payee_id="canonical-payee-id",
-        transaction_ids=transaction_ids or ["transaction-1", "transaction-2"],
+        source_ids=source_ids or ["transaction-1", "transaction-2"],
         settings=settings,
     )
 

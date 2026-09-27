@@ -21,17 +21,19 @@ class SetPayeeError(ValueError):
 
 @dataclass(frozen=True)
 class PayeeChange:
-    """One validated non-split transaction whose payee will change."""
+    """One validated parent transaction whose payee will change."""
 
     transaction_id: str
     current_payee_name: str
+    is_split: bool
+    selected_child_ids: tuple[str, ...]
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     """Register arguments for a preview-first bulk payee update."""
     parser.description = (
-        "Preview or set an existing YNAB payee on one or more non-split "
-        "transactions."
+        "Preview or set an existing YNAB payee on transactions. For a split, "
+        "only its parent payee is changed. Input IDs come from Audit Source ID."
     )
     parser.add_argument(
         "--apply",
@@ -40,10 +42,10 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("payee_id", help="Existing active YNAB payee ID to apply.")
     parser.add_argument(
-        "transaction_ids",
+        "source_ids",
         nargs="+",
-        metavar="TRANSACTION_ID",
-        help="One or more non-split YNAB parent transaction IDs to update.",
+        metavar="SOURCE_ID",
+        help="One or more IDs from Audit's YNAB Source ID column.",
     )
 
 
@@ -57,7 +59,7 @@ def run(
     write_error = error_writer or _write_error
     try:
         payee_id = _validated_identifier(args.payee_id, "Payee ID")
-        transaction_ids = _validated_transaction_ids(args.transaction_ids)
+        source_ids = _validated_source_ids(args.source_ids)
         settings: AppConfig = args.settings
         client = client_factory(load_access_token(settings.ynab_access_token_path))
         target_payee_name = _active_payee_name(
@@ -65,7 +67,7 @@ def run(
         )
         changes = _planned_changes(
             client.fetch_transactions(settings.ynab_budget_id),
-            transaction_ids,
+            source_ids,
             payee_id,
         )
         if not changes:
@@ -104,14 +106,14 @@ def _validated_identifier(value: Any, label: str) -> str:
     return value
 
 
-def _validated_transaction_ids(values: Sequence[Any]) -> tuple[str, ...]:
-    """Return distinct transaction IDs, preserving the user's input order."""
-    transaction_ids = tuple(
-        _validated_identifier(value, "Transaction ID") for value in values
+def _validated_source_ids(values: Sequence[Any]) -> tuple[str, ...]:
+    """Return distinct Audit source IDs, preserving the user's input order."""
+    source_ids = tuple(
+        _validated_identifier(value, "Source ID") for value in values
     )
-    if len(set(transaction_ids)) != len(transaction_ids):
-        raise SetPayeeError("Transaction IDs must not contain duplicates.")
-    return transaction_ids
+    if len(set(source_ids)) != len(source_ids):
+        raise SetPayeeError("Source IDs must not contain duplicates.")
+    return source_ids
 
 
 def _active_payee_name(payees: Sequence[Mapping[str, Any]], payee_id: str) -> str:
@@ -136,40 +138,53 @@ def _active_payee_name(payees: Sequence[Mapping[str, Any]], payee_id: str) -> st
 
 def _planned_changes(
     transactions: Sequence[Mapping[str, Any]],
-    transaction_ids: Sequence[str],
+    source_ids: Sequence[str],
     target_payee_id: str,
 ) -> tuple[PayeeChange, ...]:
-    """Validate selected transactions and return only the needed updates."""
+    """Validate Audit source IDs and return one needed update per parent."""
     transactions_by_id, split_parent_by_child_id = _transaction_indexes(transactions)
+    selected_sources_by_parent_id: dict[str, list[str]] = {}
+    for source_id in source_ids:
+        parent_transaction_id = split_parent_by_child_id.get(source_id)
+        if parent_transaction_id is None:
+            transaction = transactions_by_id.get(source_id)
+            if transaction is None:
+                raise SetPayeeError(f"Source ID {source_id!r} was not found in YNAB.")
+            if _subtransactions(transaction, source_id):
+                raise SetPayeeError(
+                    f"{source_id}: identifies a split parent; use one of its "
+                    "Audit Source IDs instead."
+                )
+            parent_transaction_id = source_id
+        if parent_transaction_id not in transactions_by_id:
+            raise SetPayeeError(
+                f"Source ID {source_id!r} was not found in YNAB."
+            )
+        selected_sources_by_parent_id.setdefault(parent_transaction_id, []).append(
+            source_id
+        )
+
     changes: list[PayeeChange] = []
-    for transaction_id in transaction_ids:
-        split_parent_id = split_parent_by_child_id.get(transaction_id)
-        if split_parent_id is not None:
-            raise SetPayeeError(
-                f"{transaction_id}: is a split subtransaction of "
-                f"{split_parent_id}; split transactions are not supported."
-            )
-        transaction = transactions_by_id.get(transaction_id)
-        if transaction is None:
-            raise SetPayeeError(
-                f"Transaction ID {transaction_id!r} was not found in YNAB."
-            )
+    for parent_transaction_id, selected_source_ids in selected_sources_by_parent_id.items():
+        transaction = transactions_by_id[parent_transaction_id]
         if transaction.get("deleted") is True:
-            raise SetPayeeError(f"{transaction_id}: transaction is deleted.")
+            raise SetPayeeError(f"{parent_transaction_id}: transaction is deleted.")
         if transaction.get("transfer_account_id") is not None:
-            raise SetPayeeError(f"{transaction_id}: transfers are not supported.")
-        subtransactions = _subtransactions(transaction, transaction_id)
-        if subtransactions:
-            raise SetPayeeError(
-                f"{transaction_id}: split transactions are not supported."
-            )
+            raise SetPayeeError(f"{parent_transaction_id}: transfers are not supported.")
+        subtransactions = _subtransactions(transaction, parent_transaction_id)
         if transaction.get("payee_id") == target_payee_id:
             continue
         payee_name = transaction.get("payee_name")
         changes.append(
             PayeeChange(
-                transaction_id=transaction_id,
+                transaction_id=parent_transaction_id,
                 current_payee_name=payee_name if isinstance(payee_name, str) else "",
+                is_split=bool(subtransactions),
+                selected_child_ids=tuple(
+                    source_id
+                    for source_id in selected_source_ids
+                    if source_id != parent_transaction_id
+                ),
             )
         )
     return tuple(changes)
@@ -238,8 +253,23 @@ def _write_changes(
     """Write one safe, reviewable line for every planned or applied update."""
     for change in changes:
         current_payee = change.current_payee_name or "(no payee)"
+        subject = f"{verb} {change.transaction_id}"
+        if change.is_split:
+            split_verb = verb.removesuffix(" PAYEE")
+            subject = f"{split_verb} PARENT PAYEE {change.transaction_id}"
+            detail = "split; child payees unchanged"
+            if change.selected_child_ids:
+                source_label = (
+                    "split row"
+                    if len(change.selected_child_ids) == 1
+                    else "split rows"
+                )
+                detail += f"; selected via {source_label} " + ", ".join(
+                    change.selected_child_ids
+                )
+            subject = f"{subject} ({detail})"
         writer(
-            f"{verb} {change.transaction_id}: {current_payee!r} -> "
+            f"{subject}: {current_payee!r} -> "
             f"{target_payee_name!r}"
         )
 

@@ -80,4 +80,4 @@ def test_set_payee_is_available_as_a_subcommand(
     assert exit_status.value.code == 0
     output = capsys.readouterr().out
     assert "usage: ynab2sheets set-payee" in output
-    assert "non-split transactions" in output
+    assert "Audit Source ID" in output
