@@ -559,7 +559,6 @@ def test_run_apply_rebuilds_all_sync_tabs(tmp_path: Path) -> None:
                     "2026-09-22",
                     "Main",
                     "Test Payee",
-                    "Credit",
                     "Utility",
                     "Hydro",
                     "2026 unit 01 reno",
@@ -622,27 +621,6 @@ def test_prepare_accountant_rows_squashes_matching_categories_to_main() -> None:
     assert rows[1].amount == Decimal(-30)
     assert rows[1].tag == "project tag"
     assert accountant_view_values(rows)[0] == list(ACCOUNTANT_VIEW_HEADERS)
-
-
-def test_prepare_accountant_rows_derives_credit_debit_from_amount_direction() -> None:
-    audit_rows = (
-        _audit_row(
-            "credit-card-refund",
-            amount=Decimal(10),
-            transaction_type="Credit",
-        ),
-        _audit_row(
-            "chequing-expense",
-            amount=Decimal(-10),
-            transaction_type="Debit",
-        ),
-    )
-
-    rows, issues = prepare_accountant_rows(audit_rows, {})
-
-    assert issues == ()
-    assert rows[0].credit_debit == "Debit"
-    assert rows[1].credit_debit == "Credit"
 
 
 def test_prepare_accountant_rows_orders_newest_transactions_first() -> None:

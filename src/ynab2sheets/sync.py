@@ -74,7 +74,6 @@ ACCOUNTANT_VIEW_HEADERS = (
     "Date",
     "Unit",
     "Payee",
-    "Credit/Debit",
     "Type 1",
     "Type 2",
     "Tag",
@@ -135,7 +134,6 @@ class AccountantRow:
     transaction_date: date
     unit: str
     payee: str
-    credit_debit: str
     type_1: str
     type_2: str
     tag: str
@@ -867,7 +865,6 @@ def accountant_view_values(rows: Sequence[AccountantRow]) -> list[list[CellValue
                 row.transaction_date.isoformat(),
                 row.unit,
                 row.payee,
-                row.credit_debit,
                 row.type_1,
                 row.type_2,
                 row.tag,
@@ -890,7 +887,6 @@ def _accountant_row(
         transaction_date=audit_row.transaction_date,
         unit=unit or audit_row.unit,
         payee=audit_row.payee,
-        credit_debit="Debit" if audit_row.amount >= 0 else "Credit",
         type_1=audit_row.type_1,
         type_2=audit_row.type_2,
         tag=tag,

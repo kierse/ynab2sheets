@@ -223,11 +223,10 @@ Add `--apply` to create or fully rebuild three tool-owned tabs:
   `active`, while removed YNAB transactions remain as `orphaned` rows so their
   tags are never silently lost. Do not add other data to this tool-owned tab.
 - `Accountant View` is rebuilt from Audit and active annotations. It follows
-  the ledger's clean layout—date, unit, payee, credit/debit, types, tag, amount,
-  and YNAB memo—without raw IDs or Audit-row links. Its Amount is signed as it
-  is in YNAB; its `Credit/Debit` column is `Debit` for a non-negative amount and
-  `Credit` for a negative amount. Rows are sorted newest-first; rows sharing a
-  date retain their YNAB order.
+  the ledger's clean layout—date, unit, payee, types, tag, amount, and YNAB
+  memo—without raw IDs or Audit-row links. Its Amount is signed as it is in
+  YNAB. Rows are sorted newest-first; rows sharing a date retain their YNAB
+  order.
 
 An ordinary split remains multiple Accountant View rows. A split using the
 configured Squash flag becomes one `Main` row only when every included split
