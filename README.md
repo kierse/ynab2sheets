@@ -167,6 +167,9 @@ squash_split_flag = "blue"
 ignore_category_group_prefixes = ["🏠 Other Property > "]
 # Applies only to transactions categorized Ready to Assign.
 ignore_ready_to_assign_payee_ids = ["another-property-payee-id"]
+# Optional category IDs which use the same income and tenancy handling as
+# Inflow: Ready to Assign. Look up an ID with `category-id`.
+ready_to_assign_category_ids = ["another-ready-to-assign-category-id"]
 ```
 
 Run a preflight with:
@@ -179,8 +182,8 @@ It fetches YNAB accounts, categories, and non-pending transactions from the
 budget's first month onward, then keeps only approved, cleared or reconciled
 entries in a category group beginning with the configured prefix. It also
 recognizes positive `Inflow: Ready to Assign`
-deposits, plus any category names listed in
-`ynab.ready_to_assign_category_names`, when a matching tenant is configured in
+deposits, plus any category IDs listed in
+`ynab.ready_to_assign_category_ids`, when a matching tenant is configured in
 the `Tenancies` tab. Each
 prospective Audit row includes its YNAB account and a transaction type derived
 from the account type: checking, savings, and cash are `Debit`; credit cards are
@@ -235,7 +238,8 @@ Configured category-group prefixes permanently exclude matching activity from
 both Audit and Accountant View. Configured Ready-to-Assign payee IDs do the
 same only when the transaction is categorized Ready to Assign; a category-coded
 expense with that payee is still processed. Use `payee-id` to obtain a stable
-payee ID. The sync report always includes exclusion counts; `--verbose` also
+payee ID and `category-id` to obtain a stable category ID. The sync report
+always includes exclusion counts; `--verbose` also
 logs each skipped parent/source transaction ID and the matching rule. A category
 group prefix is evaluated per split row; Ready-to-Assign payee exclusions apply
 to the parent transaction.
@@ -269,6 +273,26 @@ payee_id=$(ynab2sheets payee-id --create "New Vendor")
 `--create` performs the creation immediately; it is the explicit authorization
 for this narrowly scoped YNAB write. Errors are written to standard error, so a
 failed command cannot silently supply an error message as a payee ID.
+
+## Resolve a YNAB category ID
+
+`ynab2sheets category-id` prints the stable YNAB ID for one exact category
+name. It writes only the ID to standard output, so it can be used safely with
+shell command substitution:
+
+```sh
+category_id=$(ynab2sheets category-id "Ready to assign: Contingency")
+```
+
+If the same category name exists in multiple groups, it refuses to guess. Scope
+the lookup to an exact group name:
+
+```sh
+category_id=$(ynab2sheets category-id --group "Ready to assign" "Contingency")
+```
+
+Use the resulting ID in `ynab.ready_to_assign_category_ids`. It remains valid
+when the category is renamed.
 
 ## Set a YNAB payee on transactions
 
@@ -310,5 +334,6 @@ ynab2sheets intake ...  Interactively prepare receipts in a Drive intake folder.
 ynab2sheets upload ...  Prepare and upload local receipts to that folder.
 ynab2sheets sync        Preview or rebuild Audit, Annotations, and Accountant View.
 ynab2sheets payee-id    Print or explicitly create a YNAB payee ID.
+ynab2sheets category-id Print a YNAB category ID.
 ynab2sheets set-payee   Preview or set a payee on selected transactions.
 ```

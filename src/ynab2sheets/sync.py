@@ -250,11 +250,12 @@ def _matching_category_group_prefix(
 def _is_ready_to_assign(transaction: Mapping[str, Any], settings: AppConfig) -> bool:
     """Return whether a transaction is categorized as Ready to Assign income."""
     category_name = _text(transaction.get("category_name")).casefold()
-    return category_name in (
-        BUILT_IN_READY_TO_ASSIGN_CATEGORY_NAMES
-        | frozenset(
-            category_name.casefold()
-            for category_name in settings.ynab_ready_to_assign_category_names
+    category_id = transaction.get("category_id")
+    return (
+        category_name in BUILT_IN_READY_TO_ASSIGN_CATEGORY_NAMES
+        or (
+            isinstance(category_id, str)
+            and category_id in settings.ynab_ready_to_assign_category_ids
         )
     )
 

@@ -279,18 +279,18 @@ def test_prepare_audit_rows_includes_ready_to_assign_income_using_tenancy_histor
     assert preparation.report.validation_issues == ()
 
 
-def test_prepare_audit_rows_treats_configured_categories_as_ready_to_assign() -> None:
+def test_prepare_audit_rows_treats_configured_category_ids_as_ready_to_assign() -> None:
     transaction = _transaction(
         "contingency-inflow",
         amount=1500000,
         account_id="chequing-id",
         payee_name="Joe Blow",
-        category_id=None,
-        category_name="Ready to assign: Contingency",
+        category_id="contingency-category-id",
+        category_name="Contingency (renamed)",
     )
     tenancies = (Tenancy("Joe Blow", "1", date(2025, 1, 1), None),)
     settings = _settings(
-        ynab_ready_to_assign_category_names=("ready to assign: contingency",)
+        ynab_ready_to_assign_category_ids=("contingency-category-id",)
     )
 
     preparation = prepare_audit_rows(
@@ -301,7 +301,7 @@ def test_prepare_audit_rows_treats_configured_categories_as_ready_to_assign() ->
     audit_row = preparation.audit_rows[0]
     assert audit_row.unit == "1"
     assert audit_row.type_1 == "Income"
-    assert audit_row.category_name == "Ready to assign: Contingency"
+    assert audit_row.category_name == "Contingency (renamed)"
     assert audit_row.accountant_view_status == ACCOUNTANT_VIEW_STATUS_INCLUDED
     assert preparation.report.validation_issues == ()
 

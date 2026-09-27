@@ -27,6 +27,7 @@ squash_split_flag = "blue"
 ignore_category_group_prefixes = []
 # Applies only to Ready-to-Assign transactions, never category-coded expenses.
 ignore_ready_to_assign_payee_ids = []
-# Additional categories that should use the same income and tenancy handling as
-# YNAB's built-in Inflow: Ready to Assign category. Matching ignores case.
-ready_to_assign_category_names = []
+# Additional category IDs that should use the same income and tenancy handling
+# as YNAB's built-in Inflow: Ready to Assign category. Use `category-id` to
+# look up an ID; category renames do not affect this setting.
+ready_to_assign_category_ids = []

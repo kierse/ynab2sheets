@@ -71,6 +71,18 @@ def test_payee_id_is_available_as_a_subcommand(
     assert "print its stable payee ID" in output
 
 
+def test_category_id_is_available_as_a_subcommand(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as exit_status:
+        main(["category-id", "--help"])
+
+    assert exit_status.value.code == 0
+    output = capsys.readouterr().out
+    assert "usage: ynab2sheets category-id" in output
+    assert "print its stable category ID" in output
+
+
 def test_set_payee_is_available_as_a_subcommand(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

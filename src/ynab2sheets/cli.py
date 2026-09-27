@@ -7,7 +7,15 @@ import logging
 from collections.abc import Callable
 from pathlib import Path
 
-from ynab2sheets import intake, payee_id, rename_receipts, set_payee, sync, upload
+from ynab2sheets import (
+    category_id,
+    intake,
+    payee_id,
+    rename_receipts,
+    set_payee,
+    sync,
+    upload,
+)
 from ynab2sheets.config import DEFAULT_CONFIG_PATH, ConfigError, load_config
 
 CommandHandler = Callable[[argparse.Namespace], int]
@@ -62,6 +70,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     payee_id.add_arguments(payee_id_parser)
     payee_id_parser.set_defaults(handler=payee_id.run)
+
+    category_id_parser = subcommands.add_parser(
+        "category-id",
+        help="Resolve an exact category name and print its stable YNAB category ID.",
+    )
+    category_id.add_arguments(category_id_parser)
+    category_id_parser.set_defaults(handler=category_id.run)
 
     set_payee_parser = subcommands.add_parser(
         "set-payee",
