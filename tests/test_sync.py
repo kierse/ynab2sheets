@@ -17,6 +17,7 @@ from ynab2sheets.sync import (
     ACCOUNTANT_VIEW_STATUS_NEEDS_TENANCY,
     ANNOTATIONS_HEADERS,
     AUDIT_HEADERS,
+    RECEIPT_ASSOCIATIONS_HEADERS,
     TENANCIES_HEADERS,
     Annotation,
     AuditRow,
@@ -26,6 +27,7 @@ from ynab2sheets.sync import (
     add_arguments,
     audit_sheet_values,
     build_annotations,
+    initialize_receipt_associations_sheet,
     initialize_tenancies_sheet,
     prepare_accountant_rows,
     prepare_audit_rows,
@@ -430,9 +432,9 @@ def test_run_reports_preflight_without_sheet_changes(tmp_path: Path) -> None:
     assert tenancy_reads == [(sheets_service, "spreadsheet-id", "Tenancies")]
     assert "Eligible Audit rows: 1" in messages
     assert messages[-1] == (
-        "Would rebuild 'Audit' with 1 Audit rows, initialize or refresh "
-        "'Annotations', and rebuild 'Accountant View' with 1 rows using 0 "
-        "Tenancies rows. "
+        "Would rebuild 'Audit' with 1 Audit rows, initialize 'Tenancies' and "
+        "'Receipt Associations' if missing, refresh 'Annotations', and rebuild "
+        "'Accountant View' with 1 rows using 0 Tenancies rows. "
         "Add --apply to write them."
     )
 
@@ -487,6 +489,7 @@ def test_run_apply_rebuilds_all_sync_tabs(tmp_path: Path) -> None:
     annotation_reads: list[tuple[Any, str, str]] = []
     tenancy_reads: list[tuple[Any, str, str]] = []
     tenancy_initializations: list[tuple[Any, str, str]] = []
+    receipt_associations_initializations: list[tuple[Any, str, str]] = []
     sheet_value_writes: list[tuple[Any, str, str, tuple[tuple[Any, ...], ...]]] = []
 
     class FakeClient:
@@ -527,6 +530,9 @@ def test_run_apply_rebuilds_all_sync_tabs(tmp_path: Path) -> None:
         tenancies_sheet_initializer=lambda service, spreadsheet, sheet: _initialize_tenancies(
             service, spreadsheet, sheet, tenancy_initializations
         ),
+        receipt_associations_sheet_initializer=lambda service, spreadsheet, sheet: _initialize_receipt_associations(
+            service, spreadsheet, sheet, receipt_associations_initializations
+        ),
         sheet_values_writer=lambda service, spreadsheet, sheet, values: _write_values(
             service, spreadsheet, sheet, values, sheet_value_writes
         ),
@@ -538,6 +544,9 @@ def test_run_apply_rebuilds_all_sync_tabs(tmp_path: Path) -> None:
     assert audit_calls[0][3][0].source_id == "transaction"
     assert tenancy_reads == [(sheets_service, "spreadsheet-id", "Tenancies")]
     assert tenancy_initializations == [(sheets_service, "spreadsheet-id", "Tenancies")]
+    assert receipt_associations_initializations == [
+        (sheets_service, "spreadsheet-id", "Receipt Associations")
+    ]
     assert annotation_reads == [(sheets_service, "spreadsheet-id", "Annotations")]
     assert sheet_value_writes == [
         (
@@ -800,6 +809,51 @@ def test_initialize_tenancies_sheet_leaves_existing_human_data_untouched() -> No
     assert service.update_requests == []
 
 
+def test_initialize_receipt_associations_sheet_creates_headers_only_when_missing() -> None:
+    service = _FakeSheetsService(existing_sheet_names=[])
+
+    created = initialize_receipt_associations_sheet(
+        service, "spreadsheet-id", "Receipt Associations"
+    )
+
+    assert created is True
+    assert service.clear_requests == []
+    assert service.batch_update_requests == [
+        {
+            "spreadsheetId": "spreadsheet-id",
+            "body": {
+                "requests": [
+                    {"addSheet": {"properties": {"title": "Receipt Associations"}}}
+                ]
+            },
+        }
+    ]
+    assert service.update_requests == [
+        {
+            "spreadsheetId": "spreadsheet-id",
+            "range": "'Receipt Associations'!A1",
+            "valueInputOption": "RAW",
+            "body": {
+                "majorDimension": "ROWS",
+                "values": [list(RECEIPT_ASSOCIATIONS_HEADERS)],
+            },
+        }
+    ]
+
+
+def test_initialize_receipt_associations_sheet_leaves_existing_human_data_untouched() -> None:
+    service = _FakeSheetsService(existing_sheet_names=["Receipt Associations"])
+
+    created = initialize_receipt_associations_sheet(
+        service, "spreadsheet-id", "Receipt Associations"
+    )
+
+    assert created is False
+    assert service.batch_update_requests == []
+    assert service.clear_requests == []
+    assert service.update_requests == []
+
+
 def test_audit_sheet_values_preserve_raw_ynab_audit_data() -> None:
     categories = {
         "hydro": CategoryInfo("hydro", "🏠 10 Irene > Main", "Utility > Hydro")
@@ -1038,6 +1092,16 @@ def _read_tenancies(
 
 
 def _initialize_tenancies(
+    service: Any,
+    spreadsheet_id: str,
+    sheet_name: str,
+    calls: list[tuple[Any, str, str]],
+) -> bool:
+    calls.append((service, spreadsheet_id, sheet_name))
+    return False
+
+
+def _initialize_receipt_associations(
     service: Any,
     spreadsheet_id: str,
     sheet_name: str,

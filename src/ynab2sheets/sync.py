@@ -40,12 +40,14 @@ AuditSheetWriter = Callable[[Any, str, str, Sequence["AuditRow"]], None]
 AnnotationReader = Callable[[Any, str, str], Mapping[str, "Annotation"]]
 TenancyReader = Callable[[Any, str, str], Sequence["Tenancy"]]
 TenanciesSheetInitializer = Callable[[Any, str, str], bool]
+ReceiptAssociationsSheetInitializer = Callable[[Any, str, str], bool]
 SheetValuesWriter = Callable[[Any, str, str, Sequence[Sequence["CellValue"]]], None]
 CellValue = str | float | bool
 AUDIT_SHEET_NAME = "Audit"
 ANNOTATIONS_SHEET_NAME = "Annotations"
 ACCOUNTANT_VIEW_SHEET_NAME = "Accountant View"
 TENANCIES_SHEET_NAME = "Tenancies"
+RECEIPT_ASSOCIATIONS_SHEET_NAME = "Receipt Associations"
 ACCOUNTANT_VIEW_STATUS_INCLUDED = "Included"
 ACCOUNTANT_VIEW_STATUS_NEEDS_TENANCY = "Needs tenancy mapping"
 AUDIT_HEADERS = (
@@ -81,6 +83,7 @@ ACCOUNTANT_VIEW_HEADERS = (
     "Comments",
 )
 TENANCIES_HEADERS = ("Payee", "Unit", "Start Date", "End Date")
+RECEIPT_ASSOCIATIONS_HEADERS = ("YNAB Parent Transaction ID", "Receipt URL")
 
 
 @dataclass(frozen=True)
@@ -584,6 +587,8 @@ def run(
     annotations_reader: AnnotationReader | None = None,
     tenancy_reader: TenancyReader | None = None,
     tenancies_sheet_initializer: TenanciesSheetInitializer | None = None,
+    receipt_associations_sheet_initializer: ReceiptAssociationsSheetInitializer
+    | None = None,
     sheet_values_writer: SheetValuesWriter | None = None,
 ) -> int:
     """Preview or rebuild the Audit, Annotations, and Accountant View tabs."""
@@ -623,7 +628,9 @@ def run(
     if not getattr(args, "apply", False):
         writer(
             f"Would rebuild {AUDIT_SHEET_NAME!r} with {report.audit_rows} Audit rows, "
-            f"initialize or refresh {ANNOTATIONS_SHEET_NAME!r}, and rebuild "
+            f"initialize {TENANCIES_SHEET_NAME!r} and "
+            f"{RECEIPT_ASSOCIATIONS_SHEET_NAME!r} if missing, refresh "
+            f"{ANNOTATIONS_SHEET_NAME!r}, and rebuild "
             f"{ACCOUNTANT_VIEW_SHEET_NAME!r} with {report.accountant_rows} rows "
             f"using {len(tenancies)} Tenancies rows. "
             "Add --apply to write them."
@@ -632,6 +639,13 @@ def run(
     initialize_tenancies = tenancies_sheet_initializer or initialize_tenancies_sheet
     tenancies_created = initialize_tenancies(
         sheets_service, settings.spreadsheet_id, TENANCIES_SHEET_NAME
+    )
+    initialize_receipt_associations = (
+        receipt_associations_sheet_initializer
+        or initialize_receipt_associations_sheet
+    )
+    receipt_associations_created = initialize_receipt_associations(
+        sheets_service, settings.spreadsheet_id, RECEIPT_ASSOCIATIONS_SHEET_NAME
     )
     read_annotations = annotations_reader or read_annotations_sheet
     existing_annotations = read_annotations(
@@ -673,6 +687,11 @@ def run(
         writer(
             f"Created empty {TENANCIES_SHEET_NAME!r} tab. Add tenancy rows and "
             "run sync again to include tenant inflows."
+        )
+    if receipt_associations_created:
+        writer(
+            f"Created empty {RECEIPT_ASSOCIATIONS_SHEET_NAME!r} tab. Add one row "
+            "per YNAB parent transaction and receipt URL."
         )
     return 0
 
@@ -1079,6 +1098,27 @@ def initialize_tenancies_sheet(
     service: Any, spreadsheet_id: str, sheet_name: str
 ) -> bool:
     """Create a blank human-owned Tenancies tab only when it is missing."""
+    return _initialize_human_sheet(
+        service, spreadsheet_id, sheet_name, TENANCIES_HEADERS
+    )
+
+
+def initialize_receipt_associations_sheet(
+    service: Any, spreadsheet_id: str, sheet_name: str
+) -> bool:
+    """Create a blank human-owned receipt-association tab when it is missing."""
+    return _initialize_human_sheet(
+        service, spreadsheet_id, sheet_name, RECEIPT_ASSOCIATIONS_HEADERS
+    )
+
+
+def _initialize_human_sheet(
+    service: Any,
+    spreadsheet_id: str,
+    sheet_name: str,
+    headers: Sequence[str],
+) -> bool:
+    """Create one human-owned tab and its headers without touching an existing tab."""
     if sheet_name in _sheet_names(service, spreadsheet_id):
         return False
     service.spreadsheets().batchUpdate(
@@ -1089,7 +1129,7 @@ def initialize_tenancies_sheet(
         spreadsheetId=spreadsheet_id,
         range=f"'{sheet_name}'!A1",
         valueInputOption="RAW",
-        body={"majorDimension": "ROWS", "values": [list(TENANCIES_HEADERS)]},
+        body={"majorDimension": "ROWS", "values": [list(headers)]},
     ).execute()
     return True
 

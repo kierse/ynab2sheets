@@ -228,6 +228,12 @@ Add `--apply` to create or fully rebuild three tool-owned tabs:
   YNAB. Rows are sorted newest-first; rows sharing a date retain their YNAB
   order.
 
+An applied sync also creates the human-owned `Receipt Associations` tab if it
+is missing. It has `YNAB Parent Transaction ID` and `Receipt URL` columns; add
+one row for each relationship. The same receipt URL may appear in multiple rows
+and a transaction may appear in multiple rows. Sync does not yet read,
+validate, or modify this tab.
+
 An ordinary split remains multiple Accountant View rows. A split using the
 configured Squash flag becomes one `Main` row only when every included split
 row has the same `Type 1` and `Type 2`; otherwise it is reported as a validation
