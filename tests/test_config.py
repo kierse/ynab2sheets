@@ -46,6 +46,7 @@ squash_split_flag = "blue"
     assert config.ynab_ignore_category_group_prefixes == ()
     assert config.ynab_ignore_ready_to_assign_payee_ids == ()
     assert config.ynab_ready_to_assign_category_ids == ()
+    assert config.receipt_match_date_window_days == 3
 
 
 def test_load_config_reads_ynab_configured_exclusions(tmp_path: Path) -> None:
@@ -62,6 +63,9 @@ sheet = "Ledger"
 
 [drive]
 intake_folder_id = "intake-folder-id"
+
+[receipts]
+match_date_window_days = 7
 
 [receipts.year_folders]
 "2026" = "receipts-folder-id"
@@ -88,6 +92,7 @@ ready_to_assign_category_ids = ["contingency-category-id"]
     assert config.ynab_ready_to_assign_category_ids == (
         "contingency-category-id",
     )
+    assert config.receipt_match_date_window_days == 7
 
 
 def test_load_config_explains_a_missing_file(tmp_path: Path) -> None:

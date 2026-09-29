@@ -59,6 +59,18 @@ def test_sync_is_available_as_a_subcommand(
     assert "usage: ynab2sheets sync" in capsys.readouterr().out
 
 
+def test_match_receipts_is_available_as_a_subcommand(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as exit_status:
+        main(["match-receipts", "--help"])
+
+    assert exit_status.value.code == 0
+    output = capsys.readouterr().out
+    assert "usage: ynab2sheets match-receipts" in output
+    assert "never changes Google Drive or Google Sheets" in output
+
+
 def test_payee_id_is_available_as_a_subcommand(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

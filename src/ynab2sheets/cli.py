@@ -10,6 +10,7 @@ from pathlib import Path
 from ynab2sheets import (
     category_id,
     intake,
+    match_receipts,
     payee_id,
     rename_receipts,
     set_payee,
@@ -63,6 +64,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sync.add_arguments(sync_parser)
     sync_parser.set_defaults(handler=sync.run)
+
+    match_receipts_parser = subcommands.add_parser(
+        "match-receipts",
+        help="Report receipt files that unambiguously match Audit transactions.",
+    )
+    match_receipts.add_arguments(match_receipts_parser)
+    match_receipts_parser.set_defaults(handler=match_receipts.run)
 
     payee_id_parser = subcommands.add_parser(
         "payee-id",

@@ -252,6 +252,42 @@ ynab2sheets sync --apply
 
 `sync` does not yet create receipt links or match/move receipt files.
 
+## Match receipt files to Audit transactions
+
+After an applied sync, `ynab2sheets match-receipts` compares the current Audit
+tab with every file in one configured receipt-year folder, including its
+subfolders:
+
+```sh
+ynab2sheets sync --apply
+ynab2sheets match-receipts --year 2026
+```
+
+This is a report-only command: it never changes Drive files, Sheet values, or
+receipt links. It only considers outgoing Audit transactions. Split Audit rows
+are combined by their YNAB parent transaction so one receipt can match one
+split purchase.
+
+A match requires an exact absolute amount, a normalized payee match (ignoring
+casing, punctuation, and accents), and a receipt/YNAB date difference no
+greater than the configured window. A receipt or transaction is reported as
+ambiguous instead of guessed whenever it could be paired more than once.
+
+Set the date window in the receipt configuration; three days is the default:
+
+```toml
+[receipts]
+match_date_window_days = 3
+
+[receipts.year_folders]
+"2026" = "your-2026-receipts-folder-id"
+```
+
+Receipt files must have a filename from `intake` or `upload` containing a date,
+payee, and amount, such as `2026-09-01 - Home Depot - 30.00 - nails.pdf`.
+The report includes unusable filenames, unmatched receipt files, unmatched
+Audit transactions, and ambiguous matches for review.
+
 ## Resolve a YNAB payee ID
 
 `ynab2sheets payee-id` prints the stable YNAB ID for one exact active,
@@ -332,6 +368,8 @@ ynab2sheets rename ...  Preview or apply receipt filename changes.
 ynab2sheets intake ...  Interactively prepare receipts in a Drive intake folder.
 ynab2sheets upload ...  Prepare and upload local receipts to that folder.
 ynab2sheets sync        Preview or rebuild Audit, Annotations, and Accountant View.
+ynab2sheets match-receipts --year YEAR
+                       Report receipt/Audit matches without changing Drive or Sheets.
 ynab2sheets payee-id    Print or explicitly create a YNAB payee ID.
 ynab2sheets category-id Print a YNAB category ID.
 ynab2sheets set-payee   Preview or set a payee on selected transactions.

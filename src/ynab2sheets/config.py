@@ -37,6 +37,7 @@ class AppConfig:
     ynab_ignore_category_group_prefixes: tuple[str, ...] = ()
     ynab_ignore_ready_to_assign_payee_ids: tuple[str, ...] = ()
     ynab_ready_to_assign_category_ids: tuple[str, ...] = ()
+    receipt_match_date_window_days: int = 3
 
     def receipt_folder_id(self, year: int) -> str | None:
         """Return the configured receipt folder ID for a calendar year."""
@@ -118,6 +119,9 @@ def load_config(path: Path) -> AppConfig:
         ledger_sheet=_required_string(ledger, "sheet", "ledger"),
         intake_folder_id=_required_string(drive, "intake_folder_id", "drive"),
         receipt_folder_ids=folder_ids,
+        receipt_match_date_window_days=_optional_nonnegative_int(
+            receipts, "match_date_window_days", "receipts", default=3
+        ),
         ynab_access_token_path=Path(
             _required_string(ynab, "access_token_path", "ynab")
         ).expanduser(),
@@ -145,4 +149,14 @@ def _required_flag(table: Mapping[str, Any], key: str) -> str:
     if value not in valid_flags:
         allowed_values = ", ".join(sorted(valid_flags))
         raise ConfigError(f"ynab.{key} must be one of: {allowed_values}.")
+    return value
+
+
+def _optional_nonnegative_int(
+    table: Mapping[str, Any], key: str, section: str, *, default: int
+) -> int:
+    """Return an optional non-negative integer configuration value."""
+    value = table.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ConfigError(f"{section}.{key} must be a non-negative integer.")
     return value
