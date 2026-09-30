@@ -701,6 +701,27 @@ def test_apply_receipt_urls_matches_a_parent_receipt_to_every_split_child() -> N
     ]
 
 
+def test_apply_receipt_urls_respects_manual_associations() -> None:
+    audit_rows = (_audit_row("transaction", source_id="source"),)
+    receipt_url = "https://drive.google.com/file/d/receipt-id/view"
+
+    receipt_link_preparation = apply_receipt_urls(
+        audit_rows,
+        (ReceiptAssociation("source", receipt_url),),
+        _settings(),
+        object(),
+        lambda _service, _folder: {
+            "receipt-id": "2026-09-21 - Test Payee - 1.00 - receipt.pdf"
+        },
+    )
+
+    assert receipt_link_preparation.audit_rows[0].receipt_urls == (receipt_url,)
+    assert receipt_link_preparation.summary.manual_associations_applied == 1
+    assert receipt_link_preparation.summary.automatic_matches == 0
+    assert receipt_link_preparation.summary.unmatched_receipts == 0
+    assert receipt_link_preparation.summary.unmatched_audit_rows == 0
+
+
 def test_prepare_accountant_rows_squashes_only_children_with_identical_receipts() -> None:
     audit_rows = (
         _audit_row(

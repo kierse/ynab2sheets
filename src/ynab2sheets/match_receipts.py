@@ -14,7 +14,11 @@ from typing import Any
 
 from ynab2sheets.config import AppConfig
 from ynab2sheets.intake import parse_receipt_filename
-from ynab2sheets.rename_receipts import get_google_services, list_files_in_folder_tree
+from ynab2sheets.rename_receipts import (
+    get_google_services,
+    list_files_in_folder_tree,
+    parse_drive_file_id,
+)
 from ynab2sheets.sync import (
     AUDIT_HEADERS,
     AUDIT_SHEET_NAME,
@@ -96,6 +100,8 @@ class ReceiptMatchReport:
     unmatched_transactions: tuple[AuditTransaction, ...]
     invalid_receipts: tuple[str, ...]
     invalid_transactions: tuple[str, ...]
+    manually_associated_source_ids: tuple[str, ...]
+    manually_associated_receipt_file_ids: tuple[str, ...]
     unknown_receipt_association_source_ids: tuple[str, ...]
 
 
@@ -144,9 +150,20 @@ def run(
         settings.spreadsheet_id,
         RECEIPT_ASSOCIATIONS_SHEET_NAME,
     )
-    receipt_filenames = drive_file_lister(drive_service, receipt_folder_id)
+    manually_associated_source_ids, manually_associated_file_ids = (
+        resolved_manual_association_ids(
+            receipt_associations,
+            tuple(entry.source_id for entry in audit_entries),
+        )
+    )
+    receipt_filenames = without_manually_associated_files(
+        drive_file_lister(drive_service, receipt_folder_id),
+        manually_associated_file_ids,
+    )
     transactions, invalid_transactions = build_receipt_candidates(
-        audit_entries, args.year
+        audit_entries,
+        args.year,
+        manually_associated_source_ids,
     )
     receipts, invalid_receipts = parse_receipt_files(receipt_filenames)
     report = match_receipts(
@@ -159,6 +176,8 @@ def run(
             tuple(association.source_id for association in receipt_associations),
             audit_entries,
         ),
+        manually_associated_source_ids,
+        manually_associated_file_ids,
     )
     write_report(writer, args.year, report)
     return 0
@@ -237,10 +256,46 @@ def unknown_receipt_association_source_ids(
     )
 
 
+def resolved_manual_association_ids(
+    associations: Sequence[ReceiptAssociation],
+    audit_source_ids: Sequence[str],
+) -> tuple[frozenset[str], frozenset[str]]:
+    """Return known source IDs and Drive file IDs resolved by manual associations."""
+    known_source_ids = set(audit_source_ids)
+    resolved_associations = tuple(
+        association
+        for association in associations
+        if association.source_id in known_source_ids and association.receipt_url.strip()
+    )
+    source_ids = frozenset(
+        association.source_id for association in resolved_associations
+    )
+    file_ids = frozenset(
+        file_id
+        for association in resolved_associations
+        if (file_id := parse_drive_file_id(association.receipt_url)) is not None
+    )
+    return source_ids, file_ids
+
+
+def without_manually_associated_files(
+    filenames: Mapping[str, str], manually_associated_file_ids: Sequence[str]
+) -> dict[str, str]:
+    """Exclude Drive files that have an authoritative manual association."""
+    return {
+        file_id: filename
+        for file_id, filename in filenames.items()
+        if file_id not in manually_associated_file_ids
+    }
+
+
 def build_receipt_candidates(
-    entries: Sequence[AuditEntry], year: int
+    entries: Sequence[AuditEntry],
+    year: int,
+    manually_associated_source_ids: Sequence[str] = (),
 ) -> tuple[tuple[AuditTransaction, ...], tuple[str, ...]]:
     """Build child-row and whole-split receipt candidates for one calendar year."""
+    associated_source_ids = frozenset(manually_associated_source_ids)
     by_parent: dict[str, list[AuditEntry]] = defaultdict(list)
     for entry in entries:
         if entry.transaction_date.year == year:
@@ -249,9 +304,17 @@ def build_receipt_candidates(
     transactions: list[AuditTransaction] = []
     invalid: list[str] = []
     for parent_id, parent_entries in by_parent.items():
-        transactions.extend(_source_receipt_candidates(parent_entries, invalid))
+        transactions.extend(
+            _source_receipt_candidates(
+                parent_entries,
+                invalid,
+                associated_source_ids,
+            )
+        )
         parent_candidate, parent_issue = _whole_split_receipt_candidate(
-            parent_id, parent_entries
+            parent_id,
+            parent_entries,
+            associated_source_ids,
         )
         if parent_issue is not None:
             invalid.append(parent_issue)
@@ -274,11 +337,15 @@ def build_receipt_candidates(
 
 
 def _source_receipt_candidates(
-    entries: Sequence[AuditEntry], invalid: list[str]
+    entries: Sequence[AuditEntry],
+    invalid: list[str],
+    manually_associated_source_ids: frozenset[str],
 ) -> list[AuditTransaction]:
     """Return one outgoing receipt candidate per raw Audit source row."""
     transactions: list[AuditTransaction] = []
     for entry in entries:
+        if entry.source_id in manually_associated_source_ids:
+            continue
         if entry.amount >= 0:
             continue
         normalized_payee = _normalize_payee(entry.payee)
@@ -302,7 +369,9 @@ def _source_receipt_candidates(
 
 
 def _whole_split_receipt_candidate(
-    parent_id: str, entries: Sequence[AuditEntry]
+    parent_id: str,
+    entries: Sequence[AuditEntry],
+    manually_associated_source_ids: frozenset[str],
 ) -> tuple[AuditTransaction | None, str | None]:
     """Return one parent-total candidate without replacing any child candidate."""
     split_entries = tuple(entry for entry in entries if entry.is_split)
@@ -310,6 +379,8 @@ def _whole_split_receipt_candidate(
         return None, None
 
     source_ids = tuple(dict.fromkeys(entry.source_id for entry in split_entries))
+    if set(source_ids).intersection(manually_associated_source_ids):
+        return None, None
     dates = {entry.transaction_date for entry in split_entries}
     if len(dates) != 1:
         return (
@@ -404,16 +475,28 @@ def match_receipts(
     invalid_receipts: Sequence[str] = (),
     invalid_transactions: Sequence[str] = (),
     unknown_association_source_ids: Sequence[str] = (),
+    manually_associated_source_ids: Sequence[str] = (),
+    manually_associated_receipt_file_ids: Sequence[str] = (),
 ) -> ReceiptMatchReport:
     """Find only receipt and transaction pairs that are mutually unambiguous."""
     if date_window_days < 0:
         raise ValueError("Receipt match date window must not be negative.")
+    associated_source_ids = frozenset(manually_associated_source_ids)
+    associated_file_ids = frozenset(manually_associated_receipt_file_ids)
+    eligible_receipts = tuple(
+        receipt for receipt in receipts if receipt.file_id not in associated_file_ids
+    )
+    eligible_transactions = tuple(
+        transaction
+        for transaction in transactions
+        if not set(transaction.source_ids).intersection(associated_source_ids)
+    )
     transaction_matches: dict[str, list[AuditTransaction]] = {}
     receipt_matches: dict[str, list[ReceiptFile]] = defaultdict(list)
-    for receipt in receipts:
+    for receipt in eligible_receipts:
         candidates = [
             transaction
-            for transaction in transactions
+            for transaction in eligible_transactions
             if transaction.amount == receipt.amount
             and transaction.normalized_payee == receipt.normalized_payee
             and abs((transaction.transaction_date - receipt.receipt_date).days)
@@ -426,7 +509,7 @@ def match_receipts(
     matches: list[ReceiptMatch] = []
     ambiguous: list[ReceiptAmbiguity] = []
     unmatched_receipts: list[ReceiptFile] = []
-    for receipt in receipts:
+    for receipt in eligible_receipts:
         candidates = transaction_matches[receipt.file_id]
         if not candidates:
             unmatched_receipts.append(receipt)
@@ -461,7 +544,7 @@ def match_receipts(
     }
     unmatched_transactions = tuple(
         transaction
-        for transaction in transactions
+        for transaction in eligible_transactions
         if not transaction.is_parent_candidate
         and transaction.source_ids[0] not in source_ids_with_candidate_receipts
     )
@@ -474,6 +557,8 @@ def match_receipts(
         unmatched_transactions=unmatched_transactions,
         invalid_receipts=tuple(invalid_receipts),
         invalid_transactions=tuple(invalid_transactions),
+        manually_associated_source_ids=tuple(sorted(associated_source_ids)),
+        manually_associated_receipt_file_ids=tuple(sorted(associated_file_ids)),
         unknown_receipt_association_source_ids=tuple(unknown_association_source_ids),
     )
 
@@ -487,6 +572,11 @@ def write_report(writer: Writer, year: int, report: ReceiptMatchReport) -> None:
     writer(f"Unmatched Audit transactions: {len(report.unmatched_transactions)}")
     writer(f"Unusable receipt filenames: {len(report.invalid_receipts)}")
     writer(f"Unusable Audit transactions: {len(report.invalid_transactions)}")
+    writer(
+        "Manual Receipt Associations: "
+        f"{len(report.manually_associated_source_ids)} source rows; "
+        f"{len(report.manually_associated_receipt_file_ids)} receipt files"
+    )
     writer(
         "Unknown Receipt Associations source IDs: "
         f"{len(report.unknown_receipt_association_source_ids)}"

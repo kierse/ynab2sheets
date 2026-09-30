@@ -909,9 +909,17 @@ def apply_receipt_urls(
         match_receipts,
         parse_receipt_files,
         receipt_file_url,
+        resolved_manual_association_ids,
+        without_manually_associated_files,
     )
 
     known_source_ids = {row.source_id for row in audit_rows}
+    manually_associated_source_ids, manually_associated_file_ids = (
+        resolved_manual_association_ids(
+            associations,
+            tuple(known_source_ids),
+        )
+    )
     receipt_urls_by_source: dict[str, set[str]] = defaultdict(set)
     issues: list[str] = []
     manual_associations: set[tuple[str, str]] = set()
@@ -951,15 +959,24 @@ def apply_receipt_urls(
     )
     for year_text, folder_id in settings.receipt_folder_ids.items():
         year = int(year_text)
-        candidates, _ = build_receipt_candidates(audit_entries, year)
+        candidates, _ = build_receipt_candidates(
+            audit_entries,
+            year,
+            manually_associated_source_ids,
+        )
         if not candidates:
             continue
-        filenames = drive_file_lister(drive_service, folder_id)
+        filenames = without_manually_associated_files(
+            drive_file_lister(drive_service, folder_id),
+            manually_associated_file_ids,
+        )
         receipts, _ = parse_receipt_files(filenames)
         report = match_receipts(
             receipts,
             candidates,
             settings.receipt_match_date_window_days,
+            manually_associated_source_ids=manually_associated_source_ids,
+            manually_associated_receipt_file_ids=manually_associated_file_ids,
         )
         automatic_matches += len(report.matches)
         automatic_split_matches += sum(

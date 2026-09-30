@@ -153,6 +153,8 @@ def test_match_receipts_matches_only_one_to_one_candidates() -> None:
     assert report.ambiguous_receipts == ()
     assert report.unmatched_receipts == ()
     assert report.unmatched_transactions == ()
+    assert report.manually_associated_source_ids == ()
+    assert report.manually_associated_receipt_file_ids == ()
     assert report.unknown_receipt_association_source_ids == ()
 
 
@@ -175,6 +177,26 @@ def test_match_receipts_reports_colliding_receipts_as_ambiguous() -> None:
     assert all(
         item.transactions == (transaction,) for item in report.ambiguous_receipts
     )
+
+
+def test_match_receipts_treats_manual_associations_as_resolved() -> None:
+    receipt = _receipt("receipt", "2026-09-01 - Home Depot - 30.00 - nails.pdf")
+    transaction = _transaction("source", "2026-09-02", "Home Depot", 30)
+
+    report = match_receipts(
+        (receipt,),
+        (transaction,),
+        3,
+        manually_associated_source_ids=("source",),
+        manually_associated_receipt_file_ids=("receipt",),
+    )
+
+    assert report.matches == ()
+    assert report.ambiguous_receipts == ()
+    assert report.unmatched_receipts == ()
+    assert report.unmatched_transactions == ()
+    assert report.manually_associated_source_ids == ("source",)
+    assert report.manually_associated_receipt_file_ids == ("receipt",)
 
 
 def test_read_audit_entries_requires_the_current_audit_headers() -> None:
@@ -236,7 +258,6 @@ def test_run_reports_a_match_without_writing_to_google(tmp_path: Path) -> None:
         service_factory=lambda _credentials, _token: (object(), object()),
         audit_reader=lambda _service, _spreadsheet, _sheet: audit_entries,
         receipt_association_reader=lambda _service, _spreadsheet, _sheet: (
-            ReceiptAssociation("source", "https://example.test/known"),
             ReceiptAssociation("unknown-source", "https://example.test/unknown"),
         ),
         drive_file_lister=lambda _service, _folder: {
@@ -256,6 +277,35 @@ def test_run_reports_a_match_without_writing_to_google(tmp_path: Path) -> None:
     ) in messages
     assert "Unknown Receipt Associations source IDs: 1" in messages
     assert "UNKNOWN RECEIPT ASSOCIATION SOURCE ID: unknown-source" in messages
+
+
+def test_run_reports_manual_associations_without_unmatched_noise(tmp_path: Path) -> None:
+    messages: list[str] = []
+    audit_entries = (
+        _audit_entry("source", "parent", "2026-09-02", "Home Depot", -30),
+    )
+
+    result = run(
+        argparse.Namespace(year=2026, settings=_settings(tmp_path)),
+        writer=messages.append,
+        service_factory=lambda _credentials, _token: (object(), object()),
+        audit_reader=lambda _service, _spreadsheet, _sheet: audit_entries,
+        receipt_association_reader=lambda _service, _spreadsheet, _sheet: (
+            ReceiptAssociation(
+                "source",
+                "https://drive.google.com/file/d/receipt/view",
+            ),
+        ),
+        drive_file_lister=lambda _service, _folder: {
+            "receipt": "2026-09-01 - Home Depot - 30.00 - nails.pdf"
+        },
+    )
+
+    assert result == 0
+    assert "Matched: 0" in messages
+    assert "Unmatched receipts: 0" in messages
+    assert "Unmatched Audit transactions: 0" in messages
+    assert "Manual Receipt Associations: 1 source rows; 1 receipt files" in messages
 
 
 def _audit_entry(
