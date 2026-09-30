@@ -93,7 +93,12 @@ ACCOUNTANT_VIEW_HEADERS = (
     "Comments",
 )
 TENANCIES_HEADERS = ("Payee", "Unit", "Start Date", "End Date")
-RECEIPT_ASSOCIATIONS_HEADERS = ("YNAB Source ID", "Receipt URL")
+NO_RECEIPT_STATUS = "No receipt"
+RECEIPT_ASSOCIATIONS_HEADERS = (
+    "YNAB Source ID",
+    "Receipt URL",
+    "Receipt Status",
+)
 
 
 @dataclass(frozen=True)
@@ -145,10 +150,11 @@ class Annotation:
 
 @dataclass(frozen=True)
 class ReceiptAssociation:
-    """One human-maintained source-transaction-to-receipt relationship."""
+    """One human-maintained receipt link or no-receipt resolution."""
 
     source_id: str
     receipt_url: str
+    receipt_status: str = ""
 
 
 @dataclass(frozen=True)
@@ -922,7 +928,7 @@ def apply_receipt_urls(
     )
     receipt_urls_by_source: dict[str, set[str]] = defaultdict(set)
     issues: list[str] = []
-    manual_associations: set[tuple[str, str]] = set()
+    manual_resolutions: set[tuple[str, str]] = set()
     automatic_source_ids: set[str] = set()
     automatic_matches = 0
     automatic_split_matches = 0
@@ -939,10 +945,10 @@ def apply_receipt_urls(
             )
             continue
         if association.receipt_url:
-            manual_associations.add(
-                (association.source_id, association.receipt_url)
-            )
+            manual_resolutions.add((association.source_id, association.receipt_url))
             receipt_urls_by_source[association.source_id].add(association.receipt_url)
+        elif association.receipt_status == NO_RECEIPT_STATUS:
+            manual_resolutions.add((association.source_id, NO_RECEIPT_STATUS))
 
     audit_entries = tuple(
         AuditEntry(
@@ -1005,7 +1011,7 @@ def apply_receipt_urls(
             automatic_matches=automatic_matches,
             automatic_split_matches=automatic_split_matches,
             automatically_linked_source_rows=len(automatic_source_ids),
-            manual_associations_applied=len(manual_associations),
+            manual_associations_applied=len(manual_resolutions),
             ambiguous_receipts=ambiguous_receipts,
             unmatched_receipts=unmatched_receipts,
             unmatched_audit_rows=unmatched_audit_rows,
@@ -1282,7 +1288,7 @@ def read_receipt_associations_sheet(
         .values()
         .get(
             spreadsheetId=spreadsheet_id,
-            range=f"'{sheet_name}'!A:B",
+            range=f"'{sheet_name}'!A:C",
             majorDimension="ROWS",
         )
         .execute()
@@ -1299,16 +1305,52 @@ def read_receipt_associations_sheet(
     for row_number, row in enumerate(values[1:], start=2):
         if not isinstance(row, list):
             raise TypeError(f"{sheet_name!r} row {row_number} is not valid.")
-        if not any(_row_text(row, index) for index in range(2)):
+        if not any(_row_text(row, index) for index in range(3)):
             continue
         source_id = _row_text(row, 0)
         if not source_id:
             raise ValueError(
-                f"{sheet_name!r} row {row_number} has a receipt URL but no "
+                f"{sheet_name!r} row {row_number} has receipt data but no "
                 "YNAB source ID."
             )
+        receipt_url = _row_text(row, 1)
+        receipt_status = _row_text(row, 2)
+        if receipt_status and receipt_status != NO_RECEIPT_STATUS:
+            raise ValueError(
+                f"{sheet_name!r} row {row_number} has unsupported Receipt Status "
+                f"{receipt_status!r}; use {NO_RECEIPT_STATUS!r}."
+            )
+        if receipt_url and receipt_status:
+            raise ValueError(
+                f"{sheet_name!r} row {row_number} cannot have both a Receipt URL "
+                "and Receipt Status."
+            )
+        if not receipt_url and not receipt_status:
+            raise ValueError(
+                f"{sheet_name!r} row {row_number} needs a Receipt URL or Receipt "
+                f"Status of {NO_RECEIPT_STATUS!r}."
+            )
         associations.append(
-            ReceiptAssociation(source_id=source_id, receipt_url=_row_text(row, 1))
+            ReceiptAssociation(
+                source_id=source_id,
+                receipt_url=receipt_url,
+                receipt_status=receipt_status,
+            )
+        )
+    linked_source_ids = {
+        association.source_id for association in associations if association.receipt_url
+    }
+    no_receipt_source_ids = {
+        association.source_id
+        for association in associations
+        if association.receipt_status == NO_RECEIPT_STATUS
+    }
+    conflicting_source_ids = linked_source_ids.intersection(no_receipt_source_ids)
+    if conflicting_source_ids:
+        raise ValueError(
+            f"{sheet_name!r} has both receipt links and {NO_RECEIPT_STATUS!r} "
+            "for YNAB source ID(s): "
+            f"{', '.join(sorted(conflicting_source_ids))}."
         )
     return tuple(associations)
 

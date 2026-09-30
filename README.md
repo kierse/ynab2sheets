@@ -233,13 +233,16 @@ Add `--apply` to create or fully rebuild three tool-owned tabs:
   rows sharing a date retain their YNAB order.
 
 An applied sync also creates the human-owned `Receipt Associations` tab if it
-is missing. It has `YNAB Source ID` and `Receipt URL` columns; add one row for
-each relationship. The same receipt URL may appear in multiple rows and a
-transaction may appear in multiple rows. Sync reads but never changes this tab:
-its links are combined with automatic matches. An association with an unknown
-source ID is reported as a validation issue. A nonblank association is
-authoritative: its source row and referenced Drive file are excluded from
-automatic matching and unmatched-receipt reporting.
+is missing. It has `YNAB Source ID`, `Receipt URL`, and `Receipt Status`
+columns; add one row for each relationship. The same receipt URL may appear in
+multiple rows and a transaction may appear in multiple rows. To record that a
+source transaction needs no receipt, leave `Receipt URL` blank and enter `No
+receipt` in `Receipt Status`. Sync reads but never changes this tab: its links
+are combined with automatic matches. An association with an unknown source ID
+is reported as a validation issue. A receipt link or `No receipt` status is
+authoritative: its source row is excluded from automatic matching and
+unmatched-receipt reporting; linked Drive files are also excluded from those
+reports.
 
 An ordinary split remains multiple Accountant View rows. A split using the
 configured Squash flag becomes one `Main` row only when every included split

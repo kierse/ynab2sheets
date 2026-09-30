@@ -305,7 +305,7 @@ def test_run_reports_manual_associations_without_unmatched_noise(tmp_path: Path)
     assert "Matched: 0" in messages
     assert "Unmatched receipts: 0" in messages
     assert "Unmatched Audit transactions: 0" in messages
-    assert "Manual Receipt Associations: 1 source rows; 1 receipt files" in messages
+    assert "Manual receipt resolutions: 1 source rows; 1 receipt files" in messages
 
 
 def _audit_entry(

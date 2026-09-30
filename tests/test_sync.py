@@ -17,6 +17,7 @@ from ynab2sheets.sync import (
     ACCOUNTANT_VIEW_STATUS_NEEDS_TENANCY,
     ANNOTATIONS_HEADERS,
     AUDIT_HEADERS,
+    NO_RECEIPT_STATUS,
     RECEIPT_ASSOCIATIONS_HEADERS,
     TENANCIES_HEADERS,
     Annotation,
@@ -722,6 +723,26 @@ def test_apply_receipt_urls_respects_manual_associations() -> None:
     assert receipt_link_preparation.summary.unmatched_audit_rows == 0
 
 
+def test_apply_receipt_urls_respects_no_receipt_resolution() -> None:
+    audit_rows = (_audit_row("transaction", source_id="source"),)
+
+    receipt_link_preparation = apply_receipt_urls(
+        audit_rows,
+        (ReceiptAssociation("source", "", NO_RECEIPT_STATUS),),
+        _settings(),
+        object(),
+        lambda _service, _folder: {
+            "receipt-id": "2026-09-21 - Test Payee - 1.00 - receipt.pdf"
+        },
+    )
+
+    assert receipt_link_preparation.audit_rows[0].receipt_urls == ()
+    assert receipt_link_preparation.summary.manual_associations_applied == 1
+    assert receipt_link_preparation.summary.automatic_matches == 0
+    assert receipt_link_preparation.summary.unmatched_receipts == 0
+    assert receipt_link_preparation.summary.unmatched_audit_rows == 0
+
+
 def test_prepare_accountant_rows_squashes_only_children_with_identical_receipts() -> None:
     audit_rows = (
         _audit_row(
@@ -864,6 +885,7 @@ def test_read_receipt_associations_sheet_reads_source_urls() -> None:
             list(RECEIPT_ASSOCIATIONS_HEADERS),
             ["source-1", "https://example.test/one"],
             ["source-1", "https://example.test/two"],
+            ["source-2", "", NO_RECEIPT_STATUS],
         ],
     )
 
@@ -874,11 +896,12 @@ def test_read_receipt_associations_sheet_reads_source_urls() -> None:
     assert associations == (
         ReceiptAssociation("source-1", "https://example.test/one"),
         ReceiptAssociation("source-1", "https://example.test/two"),
+        ReceiptAssociation("source-2", "", NO_RECEIPT_STATUS),
     )
     assert service.value_get_requests == [
         {
             "spreadsheetId": "spreadsheet-id",
-            "range": "'Receipt Associations'!A:B",
+            "range": "'Receipt Associations'!A:C",
             "majorDimension": "ROWS",
         }
     ]
@@ -1304,7 +1327,7 @@ class _FakeSheetsService:
             self.value_get_requests.append(kwargs)
             if kwargs["range"].endswith("!A:D"):
                 values = self._tenancy_values
-            elif kwargs["range"].endswith("!A:B"):
+            elif kwargs["range"].endswith("'Receipt Associations'!A:C"):
                 values = self._receipt_association_values
             else:
                 values = self._annotation_values

@@ -22,6 +22,7 @@ from ynab2sheets.rename_receipts import (
 from ynab2sheets.sync import (
     AUDIT_HEADERS,
     AUDIT_SHEET_NAME,
+    NO_RECEIPT_STATUS,
     RECEIPT_ASSOCIATIONS_SHEET_NAME,
     ReceiptAssociation,
     read_receipt_associations_sheet,
@@ -260,12 +261,16 @@ def resolved_manual_association_ids(
     associations: Sequence[ReceiptAssociation],
     audit_source_ids: Sequence[str],
 ) -> tuple[frozenset[str], frozenset[str]]:
-    """Return known source IDs and Drive file IDs resolved by manual associations."""
+    """Return known source IDs and Drive file IDs resolved by human decisions."""
     known_source_ids = set(audit_source_ids)
     resolved_associations = tuple(
         association
         for association in associations
-        if association.source_id in known_source_ids and association.receipt_url.strip()
+        if association.source_id in known_source_ids
+        and (
+            association.receipt_url.strip()
+            or association.receipt_status == NO_RECEIPT_STATUS
+        )
     )
     source_ids = frozenset(
         association.source_id for association in resolved_associations
@@ -573,7 +578,7 @@ def write_report(writer: Writer, year: int, report: ReceiptMatchReport) -> None:
     writer(f"Unusable receipt filenames: {len(report.invalid_receipts)}")
     writer(f"Unusable Audit transactions: {len(report.invalid_transactions)}")
     writer(
-        "Manual Receipt Associations: "
+        "Manual receipt resolutions: "
         f"{len(report.manually_associated_source_ids)} source rows; "
         f"{len(report.manually_associated_receipt_file_ids)} receipt files"
     )
