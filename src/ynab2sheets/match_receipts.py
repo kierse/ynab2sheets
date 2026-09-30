@@ -15,11 +15,18 @@ from typing import Any
 from ynab2sheets.config import AppConfig
 from ynab2sheets.intake import parse_receipt_filename
 from ynab2sheets.rename_receipts import get_google_services, list_files_in_folder_tree
-from ynab2sheets.sync import AUDIT_HEADERS, AUDIT_SHEET_NAME
+from ynab2sheets.sync import (
+    AUDIT_HEADERS,
+    AUDIT_SHEET_NAME,
+    RECEIPT_ASSOCIATIONS_SHEET_NAME,
+    ReceiptAssociation,
+    read_receipt_associations_sheet,
+)
 
 Writer = Callable[[str], None]
 ServiceFactory = Callable[[Path, Path], tuple[Any, Any]]
 AuditReader = Callable[[Any, str, str], tuple["AuditEntry", ...]]
+ReceiptAssociationReader = Callable[[Any, str, str], Sequence[ReceiptAssociation]]
 DriveFileLister = Callable[[Any, str], Mapping[str, str]]
 
 
@@ -32,17 +39,22 @@ class AuditEntry:
     transaction_date: date
     payee: str
     amount: Decimal
+    is_split: bool
+    parent_payee: str
+    parent_amount: Decimal | None
 
 
 @dataclass(frozen=True)
 class AuditTransaction:
-    """One outgoing YNAB parent transaction, aggregated across its split rows."""
+    """One source-row or whole-split candidate for receipt matching."""
 
     parent_transaction_id: str
+    source_ids: tuple[str, ...]
     transaction_date: date
     payee: str
     normalized_payee: str
     amount: Decimal
+    is_parent_candidate: bool
 
 
 @dataclass(frozen=True)
@@ -59,7 +71,7 @@ class ReceiptFile:
 
 @dataclass(frozen=True)
 class ReceiptMatch:
-    """One mutually unambiguous receipt-to-YNAB-parent match."""
+    """One mutually unambiguous receipt-to-Audit-candidate match."""
 
     receipt: ReceiptFile
     transaction: AuditTransaction
@@ -84,6 +96,7 @@ class ReceiptMatchReport:
     unmatched_transactions: tuple[AuditTransaction, ...]
     invalid_receipts: tuple[str, ...]
     invalid_transactions: tuple[str, ...]
+    unknown_receipt_association_source_ids: tuple[str, ...]
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -105,6 +118,7 @@ def run(
     writer: Writer = print,
     service_factory: ServiceFactory = get_google_services,
     audit_reader: AuditReader | None = None,
+    receipt_association_reader: ReceiptAssociationReader | None = None,
     drive_file_lister: DriveFileLister = list_files_in_folder_tree,
 ) -> int:
     """Print a read-only match report for one receipt year."""
@@ -122,8 +136,16 @@ def run(
     audit_entries = read_audit(
         sheets_service, settings.spreadsheet_id, AUDIT_SHEET_NAME
     )
+    read_receipt_associations = (
+        receipt_association_reader or read_receipt_associations_sheet
+    )
+    receipt_associations = read_receipt_associations(
+        sheets_service,
+        settings.spreadsheet_id,
+        RECEIPT_ASSOCIATIONS_SHEET_NAME,
+    )
     receipt_filenames = drive_file_lister(drive_service, receipt_folder_id)
-    transactions, invalid_transactions = aggregate_audit_transactions(
+    transactions, invalid_transactions = build_receipt_candidates(
         audit_entries, args.year
     )
     receipts, invalid_receipts = parse_receipt_files(receipt_filenames)
@@ -133,6 +155,10 @@ def run(
         settings.receipt_match_date_window_days,
         invalid_receipts,
         invalid_transactions,
+        unknown_receipt_association_source_ids(
+            tuple(association.source_id for association in receipt_associations),
+            audit_entries,
+        ),
     )
     write_report(writer, args.year, report)
     return 0
@@ -147,7 +173,7 @@ def read_audit_entries(
         .values()
         .get(
             spreadsheetId=spreadsheet_id,
-            range=f"'{sheet_name}'!A:S",
+            range=f"'{sheet_name}'!A:V",
             majorDimension="ROWS",
             valueRenderOption="UNFORMATTED_VALUE",
         )
@@ -181,6 +207,7 @@ def read_audit_entries(
         amount = _parse_audit_amount(
             _required_row_text(row, indexes["Amount"], row_number), row_number
         )
+        parent_amount_text = _row_text(row, indexes["YNAB Parent Amount"])
         entries.append(
             AuditEntry(
                 source_id=source_id,
@@ -188,15 +215,32 @@ def read_audit_entries(
                 transaction_date=transaction_date,
                 payee=_row_text(row, indexes["Payee"]),
                 amount=amount,
+                is_split=_parse_audit_bool(row, indexes["Is Split"], row_number),
+                parent_payee=_row_text(row, indexes["YNAB Parent Payee"]),
+                parent_amount=(
+                    _parse_audit_amount(parent_amount_text, row_number)
+                    if parent_amount_text
+                    else None
+                ),
             )
         )
     return tuple(entries)
 
 
-def aggregate_audit_transactions(
+def unknown_receipt_association_source_ids(
+    receipt_association_source_ids: Sequence[str], audit_entries: Sequence[AuditEntry]
+) -> tuple[str, ...]:
+    """Return manually recorded IDs that no longer occur in the current Audit tab."""
+    audit_source_ids = {entry.source_id for entry in audit_entries}
+    return tuple(
+        sorted(set(receipt_association_source_ids).difference(audit_source_ids))
+    )
+
+
+def build_receipt_candidates(
     entries: Sequence[AuditEntry], year: int
 ) -> tuple[tuple[AuditTransaction, ...], tuple[str, ...]]:
-    """Combine outgoing Audit rows into one candidate per YNAB parent transaction."""
+    """Build child-row and whole-split receipt candidates for one calendar year."""
     by_parent: dict[str, list[AuditEntry]] = defaultdict(list)
     for entry in entries:
         if entry.transaction_date.year == year:
@@ -205,43 +249,115 @@ def aggregate_audit_transactions(
     transactions: list[AuditTransaction] = []
     invalid: list[str] = []
     for parent_id, parent_entries in by_parent.items():
-        total_amount = sum((entry.amount for entry in parent_entries), Decimal(0))
-        if total_amount >= 0:
-            continue
-        dates = {entry.transaction_date for entry in parent_entries}
-        if len(dates) != 1:
-            invalid.append(f"{parent_id}: Audit rows have multiple transaction dates")
-            continue
-        payees = {
-            _normalize_payee(entry.payee)
-            for entry in parent_entries
-            if _normalize_payee(entry.payee)
-        }
-        if len(payees) != 1:
-            invalid.append(
-                f"{parent_id}: Audit rows do not have one usable payee for matching"
-            )
-            continue
-        first_payee = next(
-            entry.payee for entry in parent_entries if _normalize_payee(entry.payee)
+        transactions.extend(_source_receipt_candidates(parent_entries, invalid))
+        parent_candidate, parent_issue = _whole_split_receipt_candidate(
+            parent_id, parent_entries
         )
-        transactions.append(
-            AuditTransaction(
-                parent_transaction_id=parent_id,
-                transaction_date=dates.pop(),
-                payee=first_payee,
-                normalized_payee=payees.pop(),
-                amount=abs(total_amount),
-            )
-        )
+        if parent_issue is not None:
+            invalid.append(parent_issue)
+        elif parent_candidate is not None:
+            transactions.append(parent_candidate)
     return (
         tuple(
             sorted(
                 transactions,
-                key=lambda item: (item.transaction_date, item.parent_transaction_id),
+                key=lambda item: (
+                    item.transaction_date,
+                    item.parent_transaction_id,
+                    item.is_parent_candidate,
+                    item.source_ids,
+                ),
             )
         ),
         tuple(sorted(invalid)),
+    )
+
+
+def _source_receipt_candidates(
+    entries: Sequence[AuditEntry], invalid: list[str]
+) -> list[AuditTransaction]:
+    """Return one outgoing receipt candidate per raw Audit source row."""
+    transactions: list[AuditTransaction] = []
+    for entry in entries:
+        if entry.amount >= 0:
+            continue
+        normalized_payee = _normalize_payee(entry.payee)
+        if not normalized_payee:
+            invalid.append(
+                f"{entry.source_id}: Audit row has no usable payee for matching"
+            )
+            continue
+        transactions.append(
+            AuditTransaction(
+                parent_transaction_id=entry.parent_transaction_id,
+                source_ids=(entry.source_id,),
+                transaction_date=entry.transaction_date,
+                payee=entry.payee,
+                normalized_payee=normalized_payee,
+                amount=abs(entry.amount),
+                is_parent_candidate=False,
+            )
+        )
+    return transactions
+
+
+def _whole_split_receipt_candidate(
+    parent_id: str, entries: Sequence[AuditEntry]
+) -> tuple[AuditTransaction | None, str | None]:
+    """Return one parent-total candidate without replacing any child candidate."""
+    split_entries = tuple(entry for entry in entries if entry.is_split)
+    if not split_entries:
+        return None, None
+
+    source_ids = tuple(dict.fromkeys(entry.source_id for entry in split_entries))
+    dates = {entry.transaction_date for entry in split_entries}
+    if len(dates) != 1:
+        return (
+            None,
+            f"{parent_id}: split Audit rows have multiple transaction dates",
+        )
+    parent_payees = {
+        _normalize_payee(entry.parent_payee)
+        for entry in split_entries
+        if _normalize_payee(entry.parent_payee)
+    }
+    if len(parent_payees) != 1:
+        return (
+            None,
+            (
+                f"{parent_id}: split Audit rows do not have one usable parent "
+                "payee for matching"
+            ),
+        )
+    parent_amounts = {entry.parent_amount for entry in split_entries}
+    if len(parent_amounts) != 1 or None in parent_amounts:
+        return (
+            None,
+            (
+                f"{parent_id}: split Audit rows do not have one usable parent "
+                "amount for matching"
+            ),
+        )
+    parent_amount = parent_amounts.pop()
+    assert parent_amount is not None
+    if parent_amount >= 0:
+        return None, None
+    parent_payee = next(
+        entry.parent_payee
+        for entry in split_entries
+        if _normalize_payee(entry.parent_payee)
+    )
+    return (
+        AuditTransaction(
+            parent_transaction_id=parent_id,
+            source_ids=source_ids,
+            transaction_date=dates.pop(),
+            payee=parent_payee,
+            normalized_payee=parent_payees.pop(),
+            amount=abs(parent_amount),
+            is_parent_candidate=True,
+        ),
+        None,
     )
 
 
@@ -287,6 +403,7 @@ def match_receipts(
     date_window_days: int,
     invalid_receipts: Sequence[str] = (),
     invalid_transactions: Sequence[str] = (),
+    unknown_association_source_ids: Sequence[str] = (),
 ) -> ReceiptMatchReport:
     """Find only receipt and transaction pairs that are mutually unambiguous."""
     if date_window_days < 0:
@@ -304,7 +421,7 @@ def match_receipts(
         ]
         transaction_matches[receipt.file_id] = candidates
         for transaction in candidates:
-            receipt_matches[transaction.parent_transaction_id].append(receipt)
+            receipt_matches[_candidate_key(transaction)].append(receipt)
 
     matches: list[ReceiptMatch] = []
     ambiguous: list[ReceiptAmbiguity] = []
@@ -316,7 +433,7 @@ def match_receipts(
             continue
         if (
             len(candidates) == 1
-            and len(receipt_matches[candidates[0].parent_transaction_id]) == 1
+            and len(receipt_matches[_candidate_key(candidates[0])]) == 1
         ):
             transaction = candidates[0]
             matches.append(
@@ -332,16 +449,21 @@ def match_receipts(
         ambiguous.append(
             ReceiptAmbiguity(
                 receipt=receipt,
-                transactions=tuple(
-                    sorted(candidates, key=lambda item: item.parent_transaction_id)
-                ),
+                transactions=tuple(sorted(candidates, key=_candidate_key)),
             )
         )
 
+    source_ids_with_candidate_receipts = {
+        source_id
+        for transaction in transactions
+        if receipt_matches[_candidate_key(transaction)]
+        for source_id in transaction.source_ids
+    }
     unmatched_transactions = tuple(
         transaction
         for transaction in transactions
-        if not receipt_matches[transaction.parent_transaction_id]
+        if not transaction.is_parent_candidate
+        and transaction.source_ids[0] not in source_ids_with_candidate_receipts
     )
     return ReceiptMatchReport(
         matches=tuple(sorted(matches, key=lambda item: item.receipt.filename)),
@@ -352,6 +474,7 @@ def match_receipts(
         unmatched_transactions=unmatched_transactions,
         invalid_receipts=tuple(invalid_receipts),
         invalid_transactions=tuple(invalid_transactions),
+        unknown_receipt_association_source_ids=tuple(unknown_association_source_ids),
     )
 
 
@@ -364,27 +487,34 @@ def write_report(writer: Writer, year: int, report: ReceiptMatchReport) -> None:
     writer(f"Unmatched Audit transactions: {len(report.unmatched_transactions)}")
     writer(f"Unusable receipt filenames: {len(report.invalid_receipts)}")
     writer(f"Unusable Audit transactions: {len(report.invalid_transactions)}")
+    writer(
+        "Unknown Receipt Associations source IDs: "
+        f"{len(report.unknown_receipt_association_source_ids)}"
+    )
 
     for match in report.matches:
+        label = "MATCH SPLIT" if match.transaction.is_parent_candidate else "MATCH"
         writer(
-            f"MATCH: {match.receipt.filename} -> "
-            f"{match.transaction.parent_transaction_id} "
+            f"{label}: {match.receipt.filename} -> "
+            f"source ID(s) {_source_ids_text(match.transaction.source_ids)} "
             f"({_format_amount(match.transaction.amount)}, "
             f"{match.date_difference_days} day(s) apart)"
         )
     for receipt in report.unmatched_receipts:
         writer(f"UNMATCHED RECEIPT: {receipt.filename}")
     for ambiguity in report.ambiguous_receipts:
-        candidate_ids = ", ".join(
-            transaction.parent_transaction_id for transaction in ambiguity.transactions
+        candidate_ids = "; ".join(
+            _source_ids_text(transaction.source_ids)
+            for transaction in ambiguity.transactions
         )
         writer(
             f"AMBIGUOUS RECEIPT: {ambiguity.receipt.filename} -> "
-            f"possible YNAB parents: {candidate_ids}"
+            f"possible source ID(s): {candidate_ids}"
         )
     for transaction in report.unmatched_transactions:
         writer(
-            f"UNMATCHED TRANSACTION: {transaction.parent_transaction_id} "
+            f"UNMATCHED TRANSACTION: source ID(s) "
+            f"{_source_ids_text(transaction.source_ids)} "
             f"{transaction.transaction_date.isoformat()} - {transaction.payee} - "
             f"{_format_amount(transaction.amount)}"
         )
@@ -392,6 +522,8 @@ def write_report(writer: Writer, year: int, report: ReceiptMatchReport) -> None:
         writer(f"UNUSABLE RECEIPT: {reason}")
     for reason in report.invalid_transactions:
         writer(f"UNUSABLE TRANSACTION: {reason}")
+    for source_id in report.unknown_receipt_association_source_ids:
+        writer(f"UNKNOWN RECEIPT ASSOCIATION SOURCE ID: {source_id}")
 
 
 def _row_text(row: Sequence[Any], index: int) -> str:
@@ -430,6 +562,24 @@ def _parse_audit_amount(value: str, row_number: int) -> Decimal:
         ) from error
 
 
+def _parse_audit_bool(row: Sequence[Any], index: int, row_number: int) -> bool:
+    """Parse a raw boolean value written by the current Audit schema."""
+    if index >= len(row):
+        raise ValueError(f"{AUDIT_SHEET_NAME!r} row {row_number} is missing a value.")
+    value = row[index]
+    if isinstance(value, bool):
+        return value
+    if not isinstance(value, str):
+        value = str(value)
+    if value.casefold() == "true":
+        return True
+    if value.casefold() == "false":
+        return False
+    raise ValueError(
+        f"{AUDIT_SHEET_NAME!r} row {row_number} has invalid boolean {value!r}."
+    )
+
+
 def _normalize_payee(value: str) -> str:
     """Normalize superficial payee punctuation, casing, and accents for matching."""
     normalized = unicodedata.normalize("NFKD", value).casefold()
@@ -439,3 +589,22 @@ def _normalize_payee(value: str) -> str:
 def _format_amount(amount: Decimal) -> str:
     """Format a positive receipt comparison amount for a human report."""
     return f"${amount:,.2f}"
+
+
+def receipt_file_url(file_id: str) -> str:
+    """Return the stable Drive file URL stored in the spreadsheet views."""
+    return f"https://drive.google.com/file/d/{file_id}/view"
+
+
+def _source_ids_text(source_ids: Sequence[str]) -> str:
+    """Render one or more source IDs for a human-facing matching report."""
+    return ", ".join(source_ids)
+
+
+def _candidate_key(transaction: AuditTransaction) -> str:
+    """Return a stable key distinguishing one child candidate from a parent one."""
+    prefix = "parent" if transaction.is_parent_candidate else "source"
+    identifier = transaction.parent_transaction_id
+    if not transaction.is_parent_candidate:
+        identifier = transaction.source_ids[0]
+    return f"{prefix}:{identifier}"

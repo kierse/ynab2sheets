@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
@@ -12,7 +13,10 @@ from pathlib import Path
 from typing import Any
 
 from ynab2sheets.config import AppConfig
-from ynab2sheets.rename_receipts import get_google_services
+from ynab2sheets.rename_receipts import (
+    get_google_services,
+    list_files_in_folder_tree,
+)
 from ynab2sheets.ynab import (
     AccountInfo,
     CategoryInfo,
@@ -41,6 +45,8 @@ AnnotationReader = Callable[[Any, str, str], Mapping[str, "Annotation"]]
 TenancyReader = Callable[[Any, str, str], Sequence["Tenancy"]]
 TenanciesSheetInitializer = Callable[[Any, str, str], bool]
 ReceiptAssociationsSheetInitializer = Callable[[Any, str, str], bool]
+ReceiptAssociationReader = Callable[[Any, str, str], Sequence["ReceiptAssociation"]]
+DriveFileLister = Callable[[Any, str], Mapping[str, str]]
 SheetValuesWriter = Callable[[Any, str, str, Sequence[Sequence["CellValue"]]], None]
 CellValue = str | float | bool
 AUDIT_SHEET_NAME = "Audit"
@@ -53,6 +59,8 @@ ACCOUNTANT_VIEW_STATUS_NEEDS_TENANCY = "Needs tenancy mapping"
 AUDIT_HEADERS = (
     "YNAB Source ID",
     "YNAB Parent Transaction ID",
+    "YNAB Parent Payee",
+    "YNAB Parent Amount",
     "Date",
     "Unit",
     "Payee",
@@ -69,6 +77,7 @@ AUDIT_HEADERS = (
     "Flag",
     "Is Split",
     "Squash Split",
+    "Receipt URLs",
     "Accountant View Status",
 )
 ANNOTATIONS_HEADERS = ("YNAB Parent Transaction ID", "Tag", "Status")
@@ -80,10 +89,11 @@ ACCOUNTANT_VIEW_HEADERS = (
     "Type 2",
     "Tag",
     "Amount",
+    "Receipt URLs",
     "Comments",
 )
 TENANCIES_HEADERS = ("Payee", "Unit", "Start Date", "End Date")
-RECEIPT_ASSOCIATIONS_HEADERS = ("YNAB Parent Transaction ID", "Receipt URL")
+RECEIPT_ASSOCIATIONS_HEADERS = ("YNAB Source ID", "Receipt URL")
 
 
 @dataclass(frozen=True)
@@ -102,6 +112,8 @@ class AuditRow:
 
     source_id: str
     parent_transaction_id: str
+    parent_payee: str
+    parent_amount: Decimal | None
     transaction_date: date
     unit: str
     payee: str
@@ -118,6 +130,7 @@ class AuditRow:
     flag_color: str | None
     is_split: bool
     squash_split: bool
+    receipt_urls: tuple[str, ...]
     accountant_view_status: str
 
 
@@ -131,6 +144,14 @@ class Annotation:
 
 
 @dataclass(frozen=True)
+class ReceiptAssociation:
+    """One human-maintained source-transaction-to-receipt relationship."""
+
+    source_id: str
+    receipt_url: str
+
+
+@dataclass(frozen=True)
 class AccountantRow:
     """One rebuilt row in the clean Accountant View."""
 
@@ -141,6 +162,7 @@ class AccountantRow:
     type_2: str
     tag: str
     amount: Decimal
+    receipt_urls: tuple[str, ...]
     memo: str
 
 
@@ -329,6 +351,8 @@ def _prepare_tenancy_income_row(
         AuditRow(
             source_id=transaction_id,
             parent_transaction_id=transaction_id,
+            parent_payee="",
+            parent_amount=None,
             transaction_date=transaction_date,
             unit=tenancy.unit if tenancy is not None else "",
             payee=payee,
@@ -345,6 +369,7 @@ def _prepare_tenancy_income_row(
             flag_color=_flag(transaction.get("flag_color")),
             is_split=False,
             squash_split=False,
+            receipt_urls=(),
             accountant_view_status=(
                 ACCOUNTANT_VIEW_STATUS_NEEDS_TENANCY
                 if tenancy is None
@@ -411,6 +436,12 @@ def prepare_audit_rows(
                 "subtransactions."
         )
         is_split = bool(subtransactions)
+        parent_payee = _text(transaction.get("payee_name")) if is_split else ""
+        parent_amount = (
+            _milliunits_to_decimal(transaction.get("amount")) if is_split else None
+        )
+        if is_split and parent_amount is None:
+            issues.append(f"{transaction_id}: invalid parent transaction amount")
         if not is_split:
             ignored_payee_id = _configured_ready_to_assign_payee_id_is_ignored(
                 transaction, settings
@@ -522,6 +553,8 @@ def prepare_audit_rows(
                 AuditRow(
                     source_id=source_id,
                     parent_transaction_id=transaction_id,
+                    parent_payee=parent_payee,
+                    parent_amount=parent_amount,
                     transaction_date=transaction_date,
                     unit=unit,
                     payee=payee,
@@ -540,6 +573,7 @@ def prepare_audit_rows(
                     squash_split=(
                         is_split and flag_color == settings.ynab_squash_split_flag
                     ),
+                    receipt_urls=(),
                     accountant_view_status=ACCOUNTANT_VIEW_STATUS_INCLUDED,
                 )
             )
@@ -589,6 +623,8 @@ def run(
     tenancies_sheet_initializer: TenanciesSheetInitializer | None = None,
     receipt_associations_sheet_initializer: ReceiptAssociationsSheetInitializer
     | None = None,
+    receipt_association_reader: ReceiptAssociationReader | None = None,
+    drive_file_lister: DriveFileLister = list_files_in_folder_tree,
     sheet_values_writer: SheetValuesWriter | None = None,
 ) -> int:
     """Preview or rebuild the Audit, Annotations, and Accountant View tabs."""
@@ -597,7 +633,7 @@ def run(
     categories = client.fetch_categories(settings.ynab_budget_id)
     accounts = client.fetch_accounts(settings.ynab_budget_id)
     transactions = client.fetch_transactions(settings.ynab_budget_id)
-    _, sheets_service = google_services_factory(
+    drive_service, sheets_service = google_services_factory(
         settings.credentials_path, settings.token_path
     )
     read_tenancies = tenancy_reader or read_tenancies_sheet
@@ -607,14 +643,27 @@ def run(
     preparation = prepare_audit_rows(
         transactions, categories, accounts, tenancies, settings
     )
-    preview_accountant_rows, squash_issues = prepare_accountant_rows(
-        preparation.audit_rows, {}
+    read_receipt_associations = (
+        receipt_association_reader or read_receipt_associations_sheet
     )
+    receipt_associations = read_receipt_associations(
+        sheets_service, settings.spreadsheet_id, RECEIPT_ASSOCIATIONS_SHEET_NAME
+    )
+    audit_rows, receipt_issues = apply_receipt_urls(
+        preparation.audit_rows,
+        receipt_associations,
+        settings,
+        drive_service,
+        drive_file_lister,
+    )
+    preview_accountant_rows, squash_issues = prepare_accountant_rows(audit_rows, {})
     report = replace(
         preparation.report,
         accountant_rows=len(preview_accountant_rows),
         skipped_invalid_squashes=len(squash_issues),
-        validation_issues=preparation.report.validation_issues + squash_issues,
+        validation_issues=(
+            preparation.report.validation_issues + receipt_issues + squash_issues
+        ),
     )
     for exclusion in report.configured_exclusions:
         LOGGER.info(
@@ -651,19 +700,19 @@ def run(
     existing_annotations = read_annotations(
         sheets_service, settings.spreadsheet_id, ANNOTATIONS_SHEET_NAME
     )
-    annotations = build_annotations(preparation.audit_rows, existing_annotations)
+    annotations = build_annotations(audit_rows, existing_annotations)
     active_tags = {
         annotation.parent_transaction_id: annotation.tag
         for annotation in annotations
         if annotation.status == "active"
     }
-    accountant_rows, _ = prepare_accountant_rows(preparation.audit_rows, active_tags)
+    accountant_rows, _ = prepare_accountant_rows(audit_rows, active_tags)
     write_audit_sheet = audit_sheet_writer or rebuild_audit_sheet
     write_audit_sheet(
         sheets_service,
         settings.spreadsheet_id,
         AUDIT_SHEET_NAME,
-        preparation.audit_rows,
+        audit_rows,
     )
     write_sheet_values = sheet_values_writer or rebuild_sheet_values
     write_sheet_values(
@@ -691,7 +740,7 @@ def run(
     if receipt_associations_created:
         writer(
             f"Created empty {RECEIPT_ASSOCIATIONS_SHEET_NAME!r} tab. Add one row "
-            "per YNAB parent transaction and receipt URL."
+            "per YNAB source transaction and receipt URL."
         )
     return 0
 
@@ -757,6 +806,8 @@ def audit_sheet_values(rows: Sequence[AuditRow]) -> list[list[str | float | bool
             [
                 row.source_id,
                 row.parent_transaction_id,
+                row.parent_payee,
+                float(row.parent_amount) if row.parent_amount is not None else "",
                 row.transaction_date.isoformat(),
                 row.unit,
                 row.payee,
@@ -773,10 +824,82 @@ def audit_sheet_values(rows: Sequence[AuditRow]) -> list[list[str | float | bool
                 row.flag_color or "",
                 row.is_split,
                 row.squash_split,
+                "\n".join(row.receipt_urls),
                 row.accountant_view_status,
             ]
         )
     return values
+
+
+def apply_receipt_urls(
+    audit_rows: Sequence[AuditRow],
+    associations: Sequence[ReceiptAssociation],
+    settings: AppConfig,
+    drive_service: Any,
+    drive_file_lister: DriveFileLister = list_files_in_folder_tree,
+) -> tuple[tuple[AuditRow, ...], tuple[str, ...]]:
+    """Merge manual and unambiguous automatic receipt URLs into Audit rows."""
+    from ynab2sheets.match_receipts import (
+        AuditEntry,
+        build_receipt_candidates,
+        match_receipts,
+        parse_receipt_files,
+        receipt_file_url,
+    )
+
+    known_source_ids = {row.source_id for row in audit_rows}
+    receipt_urls_by_source: dict[str, set[str]] = defaultdict(set)
+    issues: list[str] = []
+    for association in associations:
+        if association.source_id not in known_source_ids:
+            issues.append(
+                "Receipt Associations has unknown YNAB source ID "
+                f"{association.source_id!r}"
+            )
+            continue
+        if association.receipt_url:
+            receipt_urls_by_source[association.source_id].add(association.receipt_url)
+
+    audit_entries = tuple(
+        AuditEntry(
+            source_id=row.source_id,
+            parent_transaction_id=row.parent_transaction_id,
+            transaction_date=row.transaction_date,
+            payee=row.payee,
+            amount=row.amount,
+            is_split=row.is_split,
+            parent_payee=row.parent_payee,
+            parent_amount=row.parent_amount,
+        )
+        for row in audit_rows
+    )
+    for year_text, folder_id in settings.receipt_folder_ids.items():
+        year = int(year_text)
+        candidates, _ = build_receipt_candidates(audit_entries, year)
+        if not candidates:
+            continue
+        filenames = drive_file_lister(drive_service, folder_id)
+        receipts, _ = parse_receipt_files(filenames)
+        report = match_receipts(
+            receipts,
+            candidates,
+            settings.receipt_match_date_window_days,
+        )
+        for match in report.matches:
+            receipt_url = receipt_file_url(match.receipt.file_id)
+            for source_id in match.transaction.source_ids:
+                receipt_urls_by_source[source_id].add(receipt_url)
+
+    return (
+        tuple(
+            replace(
+                row,
+                receipt_urls=tuple(sorted(receipt_urls_by_source[row.source_id])),
+            )
+            for row in audit_rows
+        ),
+        tuple(sorted(set(issues))),
+    )
 
 
 def build_annotations(
@@ -837,6 +960,13 @@ def prepare_accountant_rows(
             continue
         processed_squashes.add(row.parent_transaction_id)
         rows_to_squash = squashed_rows[row.parent_transaction_id]
+        receipt_url_sets = {item.receipt_urls for item in rows_to_squash}
+        if len(receipt_url_sets) != 1:
+            issues.append(
+                f"{row.parent_transaction_id}: cannot squash split with "
+                "different receipt URLs"
+            )
+            continue
         category_types = {(item.type_1, item.type_2) for item in rows_to_squash}
         if len(category_types) != 1:
             categories = ", ".join(
@@ -888,6 +1018,7 @@ def accountant_view_values(rows: Sequence[AccountantRow]) -> list[list[CellValue
                 row.type_2,
                 row.tag,
                 float(row.amount),
+                "\n".join(row.receipt_urls),
                 row.memo,
             ]
         )
@@ -910,6 +1041,7 @@ def _accountant_row(
         type_2=audit_row.type_2,
         tag=tag,
         amount=audit_row.amount if amount is None else amount,
+        receipt_urls=audit_row.receipt_urls,
         memo=audit_row.memo,
     )
 
@@ -1023,6 +1155,48 @@ def read_tenancies_sheet(
 
     _validate_tenancy_ranges(tenancies, sheet_name)
     return tuple(tenancies)
+
+
+def read_receipt_associations_sheet(
+    service: Any, spreadsheet_id: str, sheet_name: str
+) -> tuple[ReceiptAssociation, ...]:
+    """Read human-maintained receipt links, or no links when the tab is absent."""
+    if sheet_name not in _sheet_names(service, spreadsheet_id):
+        return ()
+    response = (
+        service.spreadsheets()
+        .values()
+        .get(
+            spreadsheetId=spreadsheet_id,
+            range=f"'{sheet_name}'!A:B",
+            majorDimension="ROWS",
+        )
+        .execute()
+    )
+    values = response.get("values", [])
+    if not values:
+        return ()
+    if values[0] != list(RECEIPT_ASSOCIATIONS_HEADERS):
+        raise ValueError(
+            f"{sheet_name!r} must begin with these headers: "
+            f"{', '.join(RECEIPT_ASSOCIATIONS_HEADERS)}."
+        )
+    associations: list[ReceiptAssociation] = []
+    for row_number, row in enumerate(values[1:], start=2):
+        if not isinstance(row, list):
+            raise TypeError(f"{sheet_name!r} row {row_number} is not valid.")
+        if not any(_row_text(row, index) for index in range(2)):
+            continue
+        source_id = _row_text(row, 0)
+        if not source_id:
+            raise ValueError(
+                f"{sheet_name!r} row {row_number} has a receipt URL but no "
+                "YNAB source ID."
+            )
+        associations.append(
+            ReceiptAssociation(source_id=source_id, receipt_url=_row_text(row, 1))
+        )
+    return tuple(associations)
 
 
 def _normalize_tenancy_unit(row: list[Any], row_number: int, sheet_name: str) -> str:

@@ -217,27 +217,33 @@ View rather than guessed. Its Audit row uses `Income` for Type 1, a blank Type
 Add `--apply` to create or fully rebuild three tool-owned tabs:
 
 - `Audit` contains only raw YNAB-derived data and is intentionally replaced on
-  every applied sync; no human-maintained data belongs there.
+  every applied sync; no human-maintained data belongs there. It includes each
+  split child's own payee, category, memo, and amount. Split rows additionally
+  retain the parent payee and total amount for receipt matching; those two
+  fields are blank for ordinary transactions. Its `Receipt URLs` values are
+  generated from automatic matches and Receipt Associations.
 - `Annotations` preserves a manually maintained `Tag` for every YNAB parent
   transaction ID. Its `Status` is managed by the tool: active transactions are
   `active`, while removed YNAB transactions remain as `orphaned` rows so their
   tags are never silently lost. Do not add other data to this tool-owned tab.
 - `Accountant View` is rebuilt from Audit and active annotations. It follows
   the ledger's clean layout—date, unit, payee, types, tag, amount, and YNAB
-  memo—without raw IDs or Audit-row links. Its Amount is signed as it is in
-  YNAB. Rows are sorted newest-first; rows sharing a date retain their YNAB
-  order.
+  memo—without raw IDs or Audit-row links. It also includes generated receipt
+  URLs. Its Amount is signed as it is in YNAB. Rows are sorted newest-first;
+  rows sharing a date retain their YNAB order.
 
 An applied sync also creates the human-owned `Receipt Associations` tab if it
-is missing. It has `YNAB Parent Transaction ID` and `Receipt URL` columns; add
-one row for each relationship. The same receipt URL may appear in multiple rows
-and a transaction may appear in multiple rows. Sync does not yet read,
-validate, or modify this tab.
+is missing. It has `YNAB Source ID` and `Receipt URL` columns; add one row for
+each relationship. The same receipt URL may appear in multiple rows and a
+transaction may appear in multiple rows. Sync reads but never changes this tab:
+its links are combined with automatic matches. An association with an unknown
+source ID is reported as a validation issue.
 
 An ordinary split remains multiple Accountant View rows. A split using the
 configured Squash flag becomes one `Main` row only when every included split
-row has the same `Type 1` and `Type 2`; otherwise it is reported as a validation
-issue and omitted from Accountant View until it is corrected.
+row has the same `Type 1`, `Type 2`, and set of receipt URLs; otherwise it is
+reported as a validation issue and omitted from Accountant View until it is
+corrected.
 
 Configured category-group prefixes permanently exclude matching activity from
 both Audit and Accountant View. Configured Ready-to-Assign payee IDs do the
@@ -249,14 +255,15 @@ logs each skipped parent/source transaction ID and the matching rule. A category
 group prefix is evaluated per split row; Ready-to-Assign payee exclusions apply
 to the parent transaction.
 
-The initial applied sync may ask you to reauthorize Google Sheets access because
-it needs permission to write these tabs.
+During every sync, configured receipt-year folders are scanned for unambiguous
+matches. The initial applied sync may ask you to reauthorize Google Sheets
+access because it needs permission to write these tabs.
 
 ```sh
 ynab2sheets sync --apply
 ```
 
-`sync` does not yet create receipt links or match/move receipt files.
+`sync` does not rename or move receipt files.
 
 ## Match receipt files to Audit transactions
 
@@ -270,9 +277,11 @@ ynab2sheets match-receipts --year 2026
 ```
 
 This is a report-only command: it never changes Drive files, Sheet values, or
-receipt links. It only considers outgoing Audit transactions. Split Audit rows
-are combined by their YNAB parent transaction so one receipt can match one
-split purchase.
+receipt links. It only considers outgoing Audit transactions. Each Audit source
+row is a separate candidate using its own payee and amount. For a split, it also
+adds a temporary whole-split candidate using the shared date plus the YNAB
+parent payee and amount; a match to that candidate applies the receipt to every
+child source row during sync. It never combines or replaces Audit rows.
 
 A match requires an exact absolute amount, a normalized payee match (ignoring
 casing, punctuation, and accents), and a receipt/YNAB date difference no
@@ -292,7 +301,11 @@ match_date_window_days = 3
 Receipt files must have a filename from `intake` or `upload` containing a date,
 payee, and amount, such as `2026-09-01 - Home Depot - 30.00 - nails.pdf`.
 The report includes unusable filenames, unmatched receipt files, unmatched
-Audit transactions, and ambiguous matches for review.
+Audit transactions, ambiguous matches, and Receipt Associations source IDs that
+are not present in Audit. If a receipt cannot be matched automatically, add its
+URL to Receipt Associations once for each relevant source ID. For a receipt
+shared by multiple transactions or split children, repeat the same URL in those
+rows.
 
 ## Resolve a YNAB payee ID
 

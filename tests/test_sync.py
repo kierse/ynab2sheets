@@ -22,9 +22,11 @@ from ynab2sheets.sync import (
     Annotation,
     AuditRow,
     ConfiguredExclusion,
+    ReceiptAssociation,
     Tenancy,
     accountant_view_values,
     add_arguments,
+    apply_receipt_urls,
     audit_sheet_values,
     build_annotations,
     initialize_receipt_associations_sheet,
@@ -32,6 +34,7 @@ from ynab2sheets.sync import (
     prepare_accountant_rows,
     prepare_audit_rows,
     read_annotations_sheet,
+    read_receipt_associations_sheet,
     read_tenancies_sheet,
     rebuild_audit_sheet,
     run,
@@ -105,6 +108,8 @@ def test_prepare_audit_rows_filters_and_parses_rental_transactions() -> None:
     assert hydro.account_type == "creditCard"
     assert split_01.parent_transaction_id == "split"
     assert split_01.source_id == "split-01"
+    assert split_01.parent_payee == "Test Payee"
+    assert split_01.parent_amount == Decimal(-150)
     assert split_01.unit == "1"
     assert split_01.payee == "Test Payee"
     assert split_01.memo == "Parent memo"
@@ -112,6 +117,8 @@ def test_prepare_audit_rows_filters_and_parses_rental_transactions() -> None:
     assert split_01.squash_split is True
     assert split_02.payee == "Child Payee"
     assert split_02.memo == "Child memo"
+    assert split_02.parent_payee == "Test Payee"
+    assert split_02.parent_amount == Decimal(-150)
     assert preparation.report.skipped_unapproved == 1
     assert preparation.report.skipped_uncleared == 1
     assert preparation.report.skipped_ignored == 1
@@ -425,6 +432,8 @@ def test_run_reports_preflight_without_sheet_changes(tmp_path: Path) -> None:
         tenancy_reader=lambda service, spreadsheet, sheet: _read_tenancies(
             service, spreadsheet, sheet, tenancy_reads
         ),
+        receipt_association_reader=lambda _service, _spreadsheet, _sheet: (),
+        drive_file_lister=lambda _service, _folder: {},
     )
 
     assert result == 0
@@ -470,6 +479,8 @@ def test_run_logs_configured_exclusions_when_verbose(
         client_factory=lambda token: _fake_client(token, FakeClient()),
         google_services_factory=lambda _credentials, _token: (object(), object()),
         tenancy_reader=lambda _service, _spreadsheet, _sheet: (),
+        receipt_association_reader=lambda _service, _spreadsheet, _sheet: (),
+        drive_file_lister=lambda _service, _folder: {},
     )
 
     assert (
@@ -533,6 +544,8 @@ def test_run_apply_rebuilds_all_sync_tabs(tmp_path: Path) -> None:
         receipt_associations_sheet_initializer=lambda service, spreadsheet, sheet: _initialize_receipt_associations(
             service, spreadsheet, sheet, receipt_associations_initializations
         ),
+        receipt_association_reader=lambda _service, _spreadsheet, _sheet: (),
+        drive_file_lister=lambda _service, _folder: {},
         sheet_values_writer=lambda service, spreadsheet, sheet, values: _write_values(
             service, spreadsheet, sheet, values, sheet_value_writes
         ),
@@ -572,6 +585,7 @@ def test_run_apply_rebuilds_all_sync_tabs(tmp_path: Path) -> None:
                     "Hydro",
                     "2026 unit 01 reno",
                     -1.0,
+                    "",
                     "Parent memo",
                 ),
             ),
@@ -607,6 +621,7 @@ def test_prepare_accountant_rows_squashes_matching_categories_to_main() -> None:
             source_id="squashed-01",
             unit="1",
             amount=Decimal(-10),
+            receipt_urls=("https://example.test/shared",),
             squash_split=True,
         ),
         _audit_row(
@@ -614,6 +629,7 @@ def test_prepare_accountant_rows_squashes_matching_categories_to_main() -> None:
             source_id="squashed-02",
             unit="2",
             amount=Decimal(-20),
+            receipt_urls=("https://example.test/shared",),
             squash_split=True,
         ),
     )
@@ -629,7 +645,77 @@ def test_prepare_accountant_rows_squashes_matching_categories_to_main() -> None:
     assert rows[1].unit == "Main"
     assert rows[1].amount == Decimal(-30)
     assert rows[1].tag == "project tag"
+    assert rows[1].receipt_urls == ("https://example.test/shared",)
     assert accountant_view_values(rows)[0] == list(ACCOUNTANT_VIEW_HEADERS)
+
+
+def test_apply_receipt_urls_matches_a_parent_receipt_to_every_split_child() -> None:
+    audit_rows = (
+        _audit_row(
+            "split",
+            source_id="split-main",
+            payee="Main child payee",
+            amount=Decimal(-10),
+            is_split=True,
+            parent_payee="Home Depot",
+            parent_amount=Decimal(-30),
+        ),
+        _audit_row(
+            "split",
+            source_id="split-unit-1",
+            payee="Unit child payee",
+            amount=Decimal(-20),
+            is_split=True,
+            parent_payee="Home Depot",
+            parent_amount=Decimal(-30),
+        ),
+    )
+
+    rows, issues = apply_receipt_urls(
+        audit_rows,
+        (ReceiptAssociation("unknown-source", "https://example.test/unknown"),),
+        _settings(),
+        object(),
+        lambda _service, _folder: {
+            "receipt-id": "2026-09-21 - Home Depot - 30.00 - nails.pdf"
+        },
+    )
+
+    receipt_url = "https://drive.google.com/file/d/receipt-id/view"
+    assert [row.receipt_urls for row in rows] == [(receipt_url,), (receipt_url,)]
+    assert issues == (
+        "Receipt Associations has unknown YNAB source ID 'unknown-source'",
+    )
+    accountant_rows, accountant_issues = prepare_accountant_rows(rows, {})
+    assert accountant_issues == ()
+    assert [row.receipt_urls for row in accountant_rows] == [
+        (receipt_url,),
+        (receipt_url,),
+    ]
+
+
+def test_prepare_accountant_rows_squashes_only_children_with_identical_receipts() -> None:
+    audit_rows = (
+        _audit_row(
+            "squashed",
+            source_id="squashed-01",
+            amount=Decimal(-10),
+            receipt_urls=("https://example.test/first",),
+            squash_split=True,
+        ),
+        _audit_row(
+            "squashed",
+            source_id="squashed-02",
+            amount=Decimal(-20),
+            receipt_urls=("https://example.test/second",),
+            squash_split=True,
+        ),
+    )
+
+    rows, issues = prepare_accountant_rows(audit_rows, {})
+
+    assert rows == ()
+    assert issues == ("squashed: cannot squash split with different receipt URLs",)
 
 
 def test_prepare_accountant_rows_orders_newest_transactions_first() -> None:
@@ -738,6 +824,33 @@ def test_read_tenancies_sheet_reads_historical_records() -> None:
         {
             "spreadsheetId": "spreadsheet-id",
             "range": "'Tenancies'!A:D",
+            "majorDimension": "ROWS",
+        }
+    ]
+
+
+def test_read_receipt_associations_sheet_reads_source_urls() -> None:
+    service = _FakeSheetsService(
+        existing_sheet_names=["Receipt Associations"],
+        receipt_association_values=[
+            list(RECEIPT_ASSOCIATIONS_HEADERS),
+            ["source-1", "https://example.test/one"],
+            ["source-1", "https://example.test/two"],
+        ],
+    )
+
+    associations = read_receipt_associations_sheet(
+        service, "spreadsheet-id", "Receipt Associations"
+    )
+
+    assert associations == (
+        ReceiptAssociation("source-1", "https://example.test/one"),
+        ReceiptAssociation("source-1", "https://example.test/two"),
+    )
+    assert service.value_get_requests == [
+        {
+            "spreadsheetId": "spreadsheet-id",
+            "range": "'Receipt Associations'!A:B",
             "majorDimension": "ROWS",
         }
     ]
@@ -872,6 +985,8 @@ def test_audit_sheet_values_preserve_raw_ynab_audit_data() -> None:
     assert values[1] == [
         "transaction",
         "transaction",
+        "",
+        "",
         "2026-09-22",
         "Main",
         "Test Payee",
@@ -888,6 +1003,7 @@ def test_audit_sheet_values_preserve_raw_ynab_audit_data() -> None:
         "",
         False,
         False,
+        "",
         ACCOUNTANT_VIEW_STATUS_INCLUDED,
     ]
 
@@ -1028,6 +1144,8 @@ def _audit_row(parent_transaction_id: str, **overrides: Any) -> AuditRow:
     values: dict[str, Any] = {
         "source_id": f"{parent_transaction_id}-source",
         "parent_transaction_id": parent_transaction_id,
+        "parent_payee": "",
+        "parent_amount": None,
         "transaction_date": date(2026, 9, 22),
         "unit": "Main",
         "payee": "Test Payee",
@@ -1044,6 +1162,7 @@ def _audit_row(parent_transaction_id: str, **overrides: Any) -> AuditRow:
         "flag_color": None,
         "is_split": False,
         "squash_split": False,
+        "receipt_urls": (),
         "accountant_view_status": ACCOUNTANT_VIEW_STATUS_INCLUDED,
     }
     values.update(overrides)
@@ -1137,10 +1256,12 @@ class _FakeSheetsService:
         existing_sheet_names: list[str],
         annotation_values: list[list[str]] | None = None,
         tenancy_values: list[list[str]] | None = None,
+        receipt_association_values: list[list[str]] | None = None,
     ):
         self._existing_sheet_names = existing_sheet_names
         self._annotation_values = annotation_values or []
         self._tenancy_values = tenancy_values or []
+        self._receipt_association_values = receipt_association_values or []
         self.get_requests: list[Mapping[str, Any]] = []
         self.value_get_requests: list[Mapping[str, Any]] = []
         self.batch_update_requests: list[Mapping[str, Any]] = []
@@ -1153,11 +1274,12 @@ class _FakeSheetsService:
     def get(self, **kwargs: Any) -> _FakeRequest:
         if "range" in kwargs:
             self.value_get_requests.append(kwargs)
-            values = (
-                self._tenancy_values
-                if kwargs["range"].endswith("!A:D")
-                else self._annotation_values
-            )
+            if kwargs["range"].endswith("!A:D"):
+                values = self._tenancy_values
+            elif kwargs["range"].endswith("!A:B"):
+                values = self._receipt_association_values
+            else:
+                values = self._annotation_values
             return _FakeRequest({"values": values})
         self.get_requests.append(kwargs)
         return _FakeRequest(

@@ -11,34 +11,110 @@ from ynab2sheets.match_receipts import (
     AuditEntry,
     AuditTransaction,
     ReceiptFile,
-    aggregate_audit_transactions,
+    build_receipt_candidates,
     match_receipts,
     parse_receipt_files,
     read_audit_entries,
     run,
+    unknown_receipt_association_source_ids,
 )
-from ynab2sheets.sync import AUDIT_HEADERS
+from ynab2sheets.sync import AUDIT_HEADERS, ReceiptAssociation
 
 
-def test_aggregate_audit_transactions_combines_split_rows() -> None:
+def test_build_receipt_candidates_keeps_split_children_and_adds_parent_candidate() -> (
+    None
+):
     entries = (
-        _audit_entry("split-main", "split-parent", "2026-09-02", "Home Depot", -10),
-        _audit_entry("split-unit-1", "split-parent", "2026-09-02", "Home Depot", -20),
+        _audit_entry(
+            "split-main",
+            "split-parent",
+            "2026-09-02",
+            "Main Child Payee",
+            -10,
+            is_split=True,
+            parent_payee="Home Depot",
+            parent_amount=-30,
+        ),
+        _audit_entry(
+            "split-unit-1",
+            "split-parent",
+            "2026-09-02",
+            "Unit Child Payee",
+            -20,
+            is_split=True,
+            parent_payee="Home Depot",
+            parent_amount=-30,
+        ),
         _audit_entry("income", "income", "2026-09-02", "Tenant", 1000),
     )
 
-    transactions, invalid = aggregate_audit_transactions(entries, 2026)
+    transactions, invalid = build_receipt_candidates(entries, 2026)
 
     assert transactions == (
         AuditTransaction(
             "split-parent",
+            ("split-main",),
+            date(2026, 9, 2),
+            "Main Child Payee",
+            "mainchildpayee",
+            Decimal(10),
+            False,
+        ),
+        AuditTransaction(
+            "split-parent",
+            ("split-unit-1",),
+            date(2026, 9, 2),
+            "Unit Child Payee",
+            "unitchildpayee",
+            Decimal(20),
+            False,
+        ),
+        AuditTransaction(
+            "split-parent",
+            ("split-main", "split-unit-1"),
             date(2026, 9, 2),
             "Home Depot",
             "homedepot",
             Decimal(30),
+            True,
         ),
     )
     assert invalid == ()
+
+
+def test_match_receipts_matches_parent_total_and_covers_every_split_child() -> None:
+    entries = (
+        _audit_entry(
+            "split-main",
+            "split-parent",
+            "2026-09-02",
+            "Main Child Payee",
+            -10,
+            is_split=True,
+            parent_payee="Home Depot",
+            parent_amount=-30,
+        ),
+        _audit_entry(
+            "split-unit-1",
+            "split-parent",
+            "2026-09-02",
+            "Unit Child Payee",
+            -20,
+            is_split=True,
+            parent_payee="Home Depot",
+            parent_amount=-30,
+        ),
+    )
+    candidates, invalid = build_receipt_candidates(entries, 2026)
+    receipt = _receipt("receipt", "2026-09-01 - Home Depot - 30.00 - nails.pdf")
+
+    report = match_receipts((receipt,), candidates, 3)
+
+    assert invalid == ()
+    assert len(report.matches) == 1
+    assert report.matches[0].transaction.source_ids == ("split-main", "split-unit-1")
+    assert report.matches[0].transaction.is_parent_candidate is True
+    assert report.unmatched_transactions == ()
 
 
 def test_parse_receipt_files_requires_date_payee_and_cost() -> None:
@@ -77,6 +153,7 @@ def test_match_receipts_matches_only_one_to_one_candidates() -> None:
     assert report.ambiguous_receipts == ()
     assert report.unmatched_receipts == ()
     assert report.unmatched_transactions == ()
+    assert report.unknown_receipt_association_source_ids == ()
 
 
 def test_match_receipts_reports_colliding_receipts_as_ambiguous() -> None:
@@ -101,24 +178,52 @@ def test_match_receipts_reports_colliding_receipts_as_ambiguous() -> None:
 
 
 def test_read_audit_entries_requires_the_current_audit_headers() -> None:
+    row = _audit_sheet_row("source", "parent", "2026-09-02", "Home Depot", -30)
+    indexes = {header: index for index, header in enumerate(AUDIT_HEADERS)}
+    row[indexes["YNAB Parent Payee"]] = "Parent Payee"
+    row[indexes["YNAB Parent Amount"]] = "-50"
+    row[indexes["Is Split"]] = True
     service = _FakeSheetsService(
         [
             list(AUDIT_HEADERS),
-            _audit_sheet_row("source", "parent", "2026-09-02", "Home Depot", -30),
+            row,
         ]
     )
 
     entries = read_audit_entries(service, "spreadsheet-id", "Audit")
 
     assert entries == (
-        _audit_entry("source", "parent", "2026-09-02", "Home Depot", -30),
+        _audit_entry(
+            "source",
+            "parent",
+            "2026-09-02",
+            "Home Depot",
+            -30,
+            is_split=True,
+            parent_payee="Parent Payee",
+            parent_amount=-50,
+        ),
     )
     assert service.get_request == {
         "spreadsheetId": "spreadsheet-id",
-        "range": "'Audit'!A:S",
+        "range": "'Audit'!A:V",
         "majorDimension": "ROWS",
         "valueRenderOption": "UNFORMATTED_VALUE",
     }
+
+
+def test_unknown_receipt_association_source_ids_ignores_known_and_duplicate_ids() -> (
+    None
+):
+    audit_entries = (
+        _audit_entry("known-source", "parent", "2026-09-02", "Home Depot", -30),
+    )
+
+    unknown_ids = unknown_receipt_association_source_ids(
+        ("known-source", "unknown-source", "unknown-source"), audit_entries
+    )
+
+    assert unknown_ids == ("unknown-source",)
 
 
 def test_run_reports_a_match_without_writing_to_google(tmp_path: Path) -> None:
@@ -130,6 +235,10 @@ def test_run_reports_a_match_without_writing_to_google(tmp_path: Path) -> None:
         writer=messages.append,
         service_factory=lambda _credentials, _token: (object(), object()),
         audit_reader=lambda _service, _spreadsheet, _sheet: audit_entries,
+        receipt_association_reader=lambda _service, _spreadsheet, _sheet: (
+            ReceiptAssociation("source", "https://example.test/known"),
+            ReceiptAssociation("unknown-source", "https://example.test/unknown"),
+        ),
         drive_file_lister=lambda _service, _folder: {
             "receipt": "2026-09-01 - Home Depot - 30.00 - nails.pdf"
         },
@@ -137,14 +246,28 @@ def test_run_reports_a_match_without_writing_to_google(tmp_path: Path) -> None:
 
     assert result == 0
     assert messages[:2] == ["Receipt matching report for 2026:", "Matched: 1"]
-    assert messages[-1] == (
+    assert (
         "MATCH: 2026-09-01 - Home Depot - 30.00 - nails.pdf -> parent "
         "($30.00, 1 day(s) apart)"
-    )
+    ) not in messages
+    assert (
+        "MATCH: 2026-09-01 - Home Depot - 30.00 - nails.pdf -> "
+        "source ID(s) source ($30.00, 1 day(s) apart)"
+    ) in messages
+    assert "Unknown Receipt Associations source IDs: 1" in messages
+    assert "UNKNOWN RECEIPT ASSOCIATION SOURCE ID: unknown-source" in messages
 
 
 def _audit_entry(
-    source_id: str, parent_id: str, transaction_date: str, payee: str, amount: int
+    source_id: str,
+    parent_id: str,
+    transaction_date: str,
+    payee: str,
+    amount: int,
+    *,
+    is_split: bool = False,
+    parent_payee: str = "",
+    parent_amount: int | None = None,
 ) -> AuditEntry:
     return AuditEntry(
         source_id,
@@ -152,6 +275,9 @@ def _audit_entry(
         date.fromisoformat(transaction_date),
         payee,
         Decimal(amount),
+        is_split,
+        parent_payee,
+        Decimal(parent_amount) if parent_amount is not None else None,
     )
 
 
@@ -166,10 +292,12 @@ def _transaction(
 ) -> AuditTransaction:
     return AuditTransaction(
         parent_id,
+        (parent_id,),
         date.fromisoformat(transaction_date),
         payee,
         "".join(character for character in payee.casefold() if character.isalnum()),
         Decimal(amount),
+        False,
     )
 
 
@@ -177,11 +305,13 @@ def _audit_sheet_row(
     source_id: str, parent_id: str, transaction_date: str, payee: str, amount: int
 ) -> list[str]:
     values = [""] * len(AUDIT_HEADERS)
-    values[0] = source_id
-    values[1] = parent_id
-    values[2] = transaction_date
-    values[4] = payee
-    values[10] = str(amount)
+    indexes = {header: index for index, header in enumerate(AUDIT_HEADERS)}
+    values[indexes["YNAB Source ID"]] = source_id
+    values[indexes["YNAB Parent Transaction ID"]] = parent_id
+    values[indexes["Date"]] = transaction_date
+    values[indexes["Payee"]] = payee
+    values[indexes["Amount"]] = str(amount)
+    values[indexes["Is Split"]] = "false"
     return values
 
 
