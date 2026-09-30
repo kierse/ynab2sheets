@@ -259,6 +259,11 @@ During every sync, configured receipt-year folders are scanned for unambiguous
 matches. The initial applied sync may ask you to reauthorize Google Sheets
 access because it needs permission to write these tabs.
 
+The preflight report includes a compact receipt-matching summary: automatic
+matches, split matches, linked source rows, manual associations applied, and
+counts of ambiguous, unmatched, or unusable items. Use `match-receipts` when
+you need the detailed per-file report for one year.
+
 ```sh
 ynab2sheets sync --apply
 ```

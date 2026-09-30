@@ -19,6 +19,8 @@ TODO
 
 - remove ignored group filter. I should be able to use the expected group prefix
 
+- find a way to indicate that a receipt comes from the receipt-association tab
+
 FLAGS
 - ignore transaction
 - squash split transactions
@@ -28,3 +30,4 @@ Problems
 - tagging is a pain right now. Hard to find row to tag in annotations tab
 - all rows in accountant view are blown away every time. This means manually entered and generated rows can't coexist
 - I'd like to format the accountant view in sheets. How can I do that if everything is blown away on every sync? Does formatting survive?
+- sync is matching 2025 files. Why? How?

@@ -152,6 +152,30 @@ class ReceiptAssociation:
 
 
 @dataclass(frozen=True)
+class ReceiptMatchingSummary:
+    """Receipt reconciliation counts gathered while preparing one sync."""
+
+    automatic_matches: int
+    automatic_split_matches: int
+    automatically_linked_source_rows: int
+    manual_associations_applied: int
+    ambiguous_receipts: int
+    unmatched_receipts: int
+    unmatched_audit_rows: int
+    unusable_receipt_filenames: int
+    unusable_audit_rows: int
+    validation_issues: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ReceiptLinkPreparation:
+    """Audit rows with receipt URLs and the matching summary that produced them."""
+
+    audit_rows: tuple[AuditRow, ...]
+    summary: ReceiptMatchingSummary
+
+
+@dataclass(frozen=True)
 class AccountantRow:
     """One rebuilt row in the clean Accountant View."""
 
@@ -194,6 +218,7 @@ class SyncReport:
     skipped_configured_ready_to_assign_payee_id: int
     accountant_rows: int
     skipped_invalid_squashes: int
+    receipt_matching: ReceiptMatchingSummary
     configured_exclusions: tuple[ConfiguredExclusion, ...]
     validation_issues: tuple[str, ...]
 
@@ -597,6 +622,18 @@ def prepare_audit_rows(
         ],
         accountant_rows=0,
         skipped_invalid_squashes=0,
+        receipt_matching=ReceiptMatchingSummary(
+            automatic_matches=0,
+            automatic_split_matches=0,
+            automatically_linked_source_rows=0,
+            manual_associations_applied=0,
+            ambiguous_receipts=0,
+            unmatched_receipts=0,
+            unmatched_audit_rows=0,
+            unusable_receipt_filenames=0,
+            unusable_audit_rows=0,
+            validation_issues=(),
+        ),
         configured_exclusions=tuple(configured_exclusions),
         validation_issues=tuple(issues),
     )
@@ -649,20 +686,24 @@ def run(
     receipt_associations = read_receipt_associations(
         sheets_service, settings.spreadsheet_id, RECEIPT_ASSOCIATIONS_SHEET_NAME
     )
-    audit_rows, receipt_issues = apply_receipt_urls(
+    receipt_link_preparation = apply_receipt_urls(
         preparation.audit_rows,
         receipt_associations,
         settings,
         drive_service,
         drive_file_lister,
     )
+    audit_rows = receipt_link_preparation.audit_rows
     preview_accountant_rows, squash_issues = prepare_accountant_rows(audit_rows, {})
     report = replace(
         preparation.report,
         accountant_rows=len(preview_accountant_rows),
         skipped_invalid_squashes=len(squash_issues),
+        receipt_matching=receipt_link_preparation.summary,
         validation_issues=(
-            preparation.report.validation_issues + receipt_issues + squash_issues
+            preparation.report.validation_issues
+            + receipt_link_preparation.summary.validation_issues
+            + squash_issues
         ),
     )
     for exclusion in report.configured_exclusions:
@@ -770,6 +811,29 @@ def _write_report(report: SyncReport, writer: Writer) -> None:
     )
     writer(f"Accountant View rows: {report.accountant_rows}")
     writer(f"Skipped invalid squashes: {report.skipped_invalid_squashes}")
+    receipt_matching = report.receipt_matching
+    writer("Receipt matching:")
+    writer(
+        "Automatic receipt matches: "
+        f"{receipt_matching.automatic_matches} "
+        f"({receipt_matching.automatic_split_matches} split; "
+        f"{receipt_matching.automatically_linked_source_rows} source rows linked)"
+    )
+    writer(
+        "Manual receipt associations applied: "
+        f"{receipt_matching.manual_associations_applied}"
+    )
+    writer(f"Ambiguous receipt files: {receipt_matching.ambiguous_receipts}")
+    writer(f"Unmatched receipt files: {receipt_matching.unmatched_receipts}")
+    writer(f"Unmatched Audit source rows: {receipt_matching.unmatched_audit_rows}")
+    writer(
+        "Unusable receipt filenames: "
+        f"{receipt_matching.unusable_receipt_filenames}"
+    )
+    writer(
+        "Unusable Audit rows for receipt matching: "
+        f"{receipt_matching.unusable_audit_rows}"
+    )
     if report.validation_issues:
         writer("Validation issues:")
         for issue in report.validation_issues:
@@ -837,7 +901,7 @@ def apply_receipt_urls(
     settings: AppConfig,
     drive_service: Any,
     drive_file_lister: DriveFileLister = list_files_in_folder_tree,
-) -> tuple[tuple[AuditRow, ...], tuple[str, ...]]:
+) -> ReceiptLinkPreparation:
     """Merge manual and unambiguous automatic receipt URLs into Audit rows."""
     from ynab2sheets.match_receipts import (
         AuditEntry,
@@ -850,6 +914,15 @@ def apply_receipt_urls(
     known_source_ids = {row.source_id for row in audit_rows}
     receipt_urls_by_source: dict[str, set[str]] = defaultdict(set)
     issues: list[str] = []
+    manual_associations: set[tuple[str, str]] = set()
+    automatic_source_ids: set[str] = set()
+    automatic_matches = 0
+    automatic_split_matches = 0
+    ambiguous_receipts = 0
+    unmatched_receipts = 0
+    unmatched_audit_rows = 0
+    unusable_receipt_filenames = 0
+    unusable_audit_rows = 0
     for association in associations:
         if association.source_id not in known_source_ids:
             issues.append(
@@ -858,6 +931,9 @@ def apply_receipt_urls(
             )
             continue
         if association.receipt_url:
+            manual_associations.add(
+                (association.source_id, association.receipt_url)
+            )
             receipt_urls_by_source[association.source_id].add(association.receipt_url)
 
     audit_entries = tuple(
@@ -885,20 +961,41 @@ def apply_receipt_urls(
             candidates,
             settings.receipt_match_date_window_days,
         )
+        automatic_matches += len(report.matches)
+        automatic_split_matches += sum(
+            match.transaction.is_parent_candidate for match in report.matches
+        )
+        ambiguous_receipts += len(report.ambiguous_receipts)
+        unmatched_receipts += len(report.unmatched_receipts)
+        unmatched_audit_rows += len(report.unmatched_transactions)
+        unusable_receipt_filenames += len(report.invalid_receipts)
+        unusable_audit_rows += len(report.invalid_transactions)
         for match in report.matches:
             receipt_url = receipt_file_url(match.receipt.file_id)
             for source_id in match.transaction.source_ids:
                 receipt_urls_by_source[source_id].add(receipt_url)
+                automatic_source_ids.add(source_id)
 
-    return (
-        tuple(
+    return ReceiptLinkPreparation(
+        audit_rows=tuple(
             replace(
                 row,
                 receipt_urls=tuple(sorted(receipt_urls_by_source[row.source_id])),
             )
             for row in audit_rows
         ),
-        tuple(sorted(set(issues))),
+        summary=ReceiptMatchingSummary(
+            automatic_matches=automatic_matches,
+            automatic_split_matches=automatic_split_matches,
+            automatically_linked_source_rows=len(automatic_source_ids),
+            manual_associations_applied=len(manual_associations),
+            ambiguous_receipts=ambiguous_receipts,
+            unmatched_receipts=unmatched_receipts,
+            unmatched_audit_rows=unmatched_audit_rows,
+            unusable_receipt_filenames=unusable_receipt_filenames,
+            unusable_audit_rows=unusable_audit_rows,
+            validation_issues=tuple(sorted(set(issues))),
+        ),
     )
 
 

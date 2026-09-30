@@ -440,6 +440,8 @@ def test_run_reports_preflight_without_sheet_changes(tmp_path: Path) -> None:
     assert google_calls == [(Path("client.json"), Path("token.json"))]
     assert tenancy_reads == [(sheets_service, "spreadsheet-id", "Tenancies")]
     assert "Eligible Audit rows: 1" in messages
+    assert "Receipt matching:" in messages
+    assert "Automatic receipt matches: 0 (0 split; 0 source rows linked)" in messages
     assert messages[-1] == (
         "Would rebuild 'Audit' with 1 Audit rows, initialize 'Tenancies' and "
         "'Receipt Associations' if missing, refresh 'Annotations', and rebuild "
@@ -671,7 +673,7 @@ def test_apply_receipt_urls_matches_a_parent_receipt_to_every_split_child() -> N
         ),
     )
 
-    rows, issues = apply_receipt_urls(
+    receipt_link_preparation = apply_receipt_urls(
         audit_rows,
         (ReceiptAssociation("unknown-source", "https://example.test/unknown"),),
         _settings(),
@@ -681,9 +683,14 @@ def test_apply_receipt_urls_matches_a_parent_receipt_to_every_split_child() -> N
         },
     )
 
+    rows = receipt_link_preparation.audit_rows
     receipt_url = "https://drive.google.com/file/d/receipt-id/view"
     assert [row.receipt_urls for row in rows] == [(receipt_url,), (receipt_url,)]
-    assert issues == (
+    assert receipt_link_preparation.summary.automatic_matches == 1
+    assert receipt_link_preparation.summary.automatic_split_matches == 1
+    assert receipt_link_preparation.summary.automatically_linked_source_rows == 2
+    assert receipt_link_preparation.summary.manual_associations_applied == 0
+    assert receipt_link_preparation.summary.validation_issues == (
         "Receipt Associations has unknown YNAB source ID 'unknown-source'",
     )
     accountant_rows, accountant_issues = prepare_accountant_rows(rows, {})
