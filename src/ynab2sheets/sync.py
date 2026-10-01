@@ -94,6 +94,10 @@ ACCOUNTANT_VIEW_HEADERS = (
 )
 TENANCIES_HEADERS = ("Payee", "Unit", "Start Date", "End Date")
 NO_RECEIPT_STATUS = "No receipt"
+IGNORED_RECEIPT_STATUS = "Ignored"
+RECEIPT_ASSOCIATION_STATUSES = frozenset(
+    {NO_RECEIPT_STATUS, IGNORED_RECEIPT_STATUS}
+)
 RECEIPT_ASSOCIATIONS_HEADERS = (
     "YNAB Source ID",
     "Receipt URL",
@@ -156,6 +160,11 @@ class ReceiptAssociation:
     receipt_url: str
     receipt_status: str = ""
 
+    @property
+    def is_ignored(self) -> bool:
+        """Whether this source transaction must be omitted from the ledger."""
+        return self.receipt_status == IGNORED_RECEIPT_STATUS
+
 
 @dataclass(frozen=True)
 class ReceiptMatchingSummary:
@@ -179,6 +188,15 @@ class ReceiptLinkPreparation:
 
     audit_rows: tuple[AuditRow, ...]
     summary: ReceiptMatchingSummary
+
+
+@dataclass(frozen=True)
+class ReceiptAssociationExclusionPreparation:
+    """Audit rows after applying human-maintained ignored-source decisions."""
+
+    audit_rows: tuple[AuditRow, ...]
+    ignored_source_ids: frozenset[str]
+    validation_issues: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -215,7 +233,7 @@ class SyncReport:
     skipped_deleted: int
     skipped_unapproved: int
     skipped_uncleared: int
-    skipped_ignored: int
+    skipped_receipt_association_ignored: int
     skipped_transfers: int
     skipped_non_rental: int
     skipped_uncategorized: int
@@ -426,7 +444,6 @@ def prepare_audit_rows(
         "deleted": 0,
         "unapproved": 0,
         "uncleared": 0,
-        "ignored": 0,
         "transfers": 0,
         "non_rental": 0,
         "uncategorized": 0,
@@ -445,9 +462,6 @@ def prepare_audit_rows(
         cleared = transaction.get("cleared")
         if cleared not in CLEARED_STATUSES:
             skipped["uncleared"] += 1
-            continue
-        if transaction.get("flag_color") == settings.ynab_ignore_flag:
-            skipped["ignored"] += 1
             continue
         if transaction.get("transfer_account_id") is not None:
             skipped["transfers"] += 1
@@ -615,7 +629,7 @@ def prepare_audit_rows(
         skipped_deleted=skipped["deleted"],
         skipped_unapproved=skipped["unapproved"],
         skipped_uncleared=skipped["uncleared"],
-        skipped_ignored=skipped["ignored"],
+        skipped_receipt_association_ignored=0,
         skipped_transfers=skipped["transfers"],
         skipped_non_rental=skipped["non_rental"],
         skipped_uncategorized=skipped["uncategorized"],
@@ -644,6 +658,51 @@ def prepare_audit_rows(
         validation_issues=tuple(issues),
     )
     return SyncPreparation(audit_rows=tuple(rows), report=report)
+
+
+def apply_receipt_association_exclusions(
+    audit_rows: Sequence[AuditRow],
+    associations: Sequence[ReceiptAssociation],
+) -> ReceiptAssociationExclusionPreparation:
+    """Omit explicitly ignored source rows and reject partial squashed splits."""
+    ignored_source_ids = ignored_receipt_association_source_ids(associations)
+    known_source_ids = {row.source_id for row in audit_rows}
+    known_ignored_source_ids = ignored_source_ids.intersection(known_source_ids)
+    squashed_rows = tuple(
+        row
+        for row in audit_rows
+        if row.source_id in known_ignored_source_ids and row.squash_split
+    )
+    if squashed_rows:
+        details = ", ".join(
+            f"{row.source_id} (parent {row.parent_transaction_id})"
+            for row in sorted(squashed_rows, key=lambda row: row.source_id)
+        )
+        raise ValueError(
+            "Receipt Associations cannot mark a source ID Ignored in a squashed "
+            f"split: {details}. Remove Ignored or the YNAB squash flag."
+        )
+    unknown_source_ids = sorted(ignored_source_ids.difference(known_source_ids))
+    return ReceiptAssociationExclusionPreparation(
+        audit_rows=tuple(
+            row for row in audit_rows if row.source_id not in known_ignored_source_ids
+        ),
+        ignored_source_ids=known_ignored_source_ids,
+        validation_issues=tuple(
+            "Receipt Associations has unknown YNAB source ID "
+            f"{source_id!r}"
+            for source_id in unknown_source_ids
+        ),
+    )
+
+
+def ignored_receipt_association_source_ids(
+    associations: Sequence[ReceiptAssociation],
+) -> frozenset[str]:
+    """Return source IDs that a human has excluded from the ledger."""
+    return frozenset(
+        association.source_id for association in associations if association.is_ignored
+    )
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -692,9 +751,17 @@ def run(
     receipt_associations = read_receipt_associations(
         sheets_service, settings.spreadsheet_id, RECEIPT_ASSOCIATIONS_SHEET_NAME
     )
-    receipt_link_preparation = apply_receipt_urls(
+    association_exclusion_preparation = apply_receipt_association_exclusions(
         preparation.audit_rows,
         receipt_associations,
+    )
+    receipt_link_preparation = apply_receipt_urls(
+        association_exclusion_preparation.audit_rows,
+        tuple(
+            association
+            for association in receipt_associations
+            if not association.is_ignored
+        ),
         settings,
         drive_service,
         drive_file_lister,
@@ -703,11 +770,16 @@ def run(
     preview_accountant_rows, squash_issues = prepare_accountant_rows(audit_rows, {})
     report = replace(
         preparation.report,
+        audit_rows=len(audit_rows),
+        skipped_receipt_association_ignored=len(
+            association_exclusion_preparation.ignored_source_ids
+        ),
         accountant_rows=len(preview_accountant_rows),
         skipped_invalid_squashes=len(squash_issues),
         receipt_matching=receipt_link_preparation.summary,
         validation_issues=(
             preparation.report.validation_issues
+            + association_exclusion_preparation.validation_issues
             + receipt_link_preparation.summary.validation_issues
             + squash_issues
         ),
@@ -787,7 +859,7 @@ def run(
     if receipt_associations_created:
         writer(
             f"Created empty {RECEIPT_ASSOCIATIONS_SHEET_NAME!r} tab. Add one row "
-            "per YNAB source transaction and receipt URL."
+            "per YNAB source transaction with a receipt URL or Receipt Status."
         )
     return 0
 
@@ -799,7 +871,10 @@ def _write_report(report: SyncReport, writer: Writer) -> None:
     writer(f"Skipped deleted: {report.skipped_deleted}")
     writer(f"Skipped unapproved: {report.skipped_unapproved}")
     writer(f"Skipped uncleared: {report.skipped_uncleared}")
-    writer(f"Skipped ignored flag: {report.skipped_ignored}")
+    writer(
+        "Skipped Receipt Associations Ignored: "
+        f"{report.skipped_receipt_association_ignored}"
+    )
     writer(f"Skipped transfers: {report.skipped_transfers}")
     writer(f"Skipped non-rental categories: {report.skipped_non_rental}")
     writer(f"Skipped uncategorized: {report.skipped_uncategorized}")
@@ -1315,10 +1390,11 @@ def read_receipt_associations_sheet(
             )
         receipt_url = _row_text(row, 1)
         receipt_status = _row_text(row, 2)
-        if receipt_status and receipt_status != NO_RECEIPT_STATUS:
+        if receipt_status and receipt_status not in RECEIPT_ASSOCIATION_STATUSES:
             raise ValueError(
                 f"{sheet_name!r} row {row_number} has unsupported Receipt Status "
-                f"{receipt_status!r}; use {NO_RECEIPT_STATUS!r}."
+                f"{receipt_status!r}; use one of: "
+                f"{', '.join(sorted(RECEIPT_ASSOCIATION_STATUSES))}."
             )
         if receipt_url and receipt_status:
             raise ValueError(
@@ -1328,7 +1404,7 @@ def read_receipt_associations_sheet(
         if not receipt_url and not receipt_status:
             raise ValueError(
                 f"{sheet_name!r} row {row_number} needs a Receipt URL or Receipt "
-                f"Status of {NO_RECEIPT_STATUS!r}."
+                "Status."
             )
         associations.append(
             ReceiptAssociation(
@@ -1337,19 +1413,19 @@ def read_receipt_associations_sheet(
                 receipt_status=receipt_status,
             )
         )
-    linked_source_ids = {
-        association.source_id for association in associations if association.receipt_url
+    resolution_types_by_source: dict[str, set[str]] = defaultdict(set)
+    for association in associations:
+        resolution_type = "Receipt URL" if association.receipt_url else association.receipt_status
+        resolution_types_by_source[association.source_id].add(resolution_type)
+    conflicting_source_ids = {
+        source_id
+        for source_id, resolution_types in resolution_types_by_source.items()
+        if len(resolution_types) > 1
     }
-    no_receipt_source_ids = {
-        association.source_id
-        for association in associations
-        if association.receipt_status == NO_RECEIPT_STATUS
-    }
-    conflicting_source_ids = linked_source_ids.intersection(no_receipt_source_ids)
     if conflicting_source_ids:
         raise ValueError(
-            f"{sheet_name!r} has both receipt links and {NO_RECEIPT_STATUS!r} "
-            "for YNAB source ID(s): "
+            f"{sheet_name!r} has conflicting receipt resolutions for YNAB source "
+            "ID(s): "
             f"{', '.join(sorted(conflicting_source_ids))}."
         )
     return tuple(associations)

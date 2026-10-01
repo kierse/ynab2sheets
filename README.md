@@ -154,14 +154,13 @@ change Google Sheets. Put your YNAB personal access token as the only text in
 the file configured by `ynab.access_token_path`, outside this repository.
 
 The `ynab` configuration also selects the rental budget, rental category-group
-prefix, and two distinct flag colors:
+prefix, and the flag color that squashes split transactions:
 
 ```toml
 [ynab]
 access_token_path = "/path/to/ynab-access-token.txt"
 budget_id = "your-rental-budget-id"
 category_group_prefix = "🏠 10 Irene > "
-ignore_flag = "red"
 squash_split_flag = "blue"
 # Optional permanent exclusions. Matching rows do not enter Audit or Accountant View.
 ignore_category_group_prefixes = ["🏠 Other Property > "]
@@ -237,12 +236,17 @@ is missing. It has `YNAB Source ID`, `Receipt URL`, and `Receipt Status`
 columns; add one row for each relationship. The same receipt URL may appear in
 multiple rows and a transaction may appear in multiple rows. To record that a
 source transaction needs no receipt, leave `Receipt URL` blank and enter `No
-receipt` in `Receipt Status`. Sync reads but never changes this tab: its links
-are combined with automatic matches. An association with an unknown source ID
-is reported as a validation issue. A receipt link or `No receipt` status is
-authoritative: its source row is excluded from automatic matching and
-unmatched-receipt reporting; linked Drive files are also excluded from those
-reports.
+receipt` in `Receipt Status`; the transaction remains in both ledger views but
+is excluded from receipt-matching diagnostics. To omit a source transaction
+entirely, leave `Receipt URL` blank and enter `Ignored`. This removes it from
+Audit, Accountant View, receipt matching, and receipt diagnostics. Sync reads
+but never changes this tab: its links are combined with automatic matches. An
+association with an unknown source ID is reported as a validation issue. A
+receipt link or `No receipt` status is authoritative: its source row is
+excluded from automatic matching and unmatched-receipt reporting; linked Drive
+files are also excluded from those reports. `Ignored` cannot be used on a
+source row belonging to a split marked with the YNAB squash flag; Sync fails
+before writing any Sheets data in that case.
 
 An ordinary split remains multiple Accountant View rows. A split using the
 configured Squash flag becomes one `Main` row only when every included split

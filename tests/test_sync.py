@@ -17,6 +17,7 @@ from ynab2sheets.sync import (
     ACCOUNTANT_VIEW_STATUS_NEEDS_TENANCY,
     ANNOTATIONS_HEADERS,
     AUDIT_HEADERS,
+    IGNORED_RECEIPT_STATUS,
     NO_RECEIPT_STATUS,
     RECEIPT_ASSOCIATIONS_HEADERS,
     TENANCIES_HEADERS,
@@ -27,6 +28,7 @@ from ynab2sheets.sync import (
     Tenancy,
     accountant_view_values,
     add_arguments,
+    apply_receipt_association_exclusions,
     apply_receipt_urls,
     audit_sheet_values,
     build_annotations,
@@ -97,8 +99,8 @@ def test_prepare_audit_rows_filters_and_parses_rental_transactions() -> None:
         transactions, categories, _accounts(), (), settings
     )
 
-    assert len(preparation.audit_rows) == 3
-    hydro, split_01, split_02 = preparation.audit_rows
+    assert len(preparation.audit_rows) == 4
+    hydro, red_flagged, split_01, split_02 = preparation.audit_rows
     assert hydro.transaction_date == date(2026, 9, 22)
     assert hydro.unit == "Main"
     assert hydro.type_1 == "Utility"
@@ -107,6 +109,7 @@ def test_prepare_audit_rows_filters_and_parses_rental_transactions() -> None:
     assert hydro.transaction_type == "Credit"
     assert hydro.account_name == "T-BMO MC"
     assert hydro.account_type == "creditCard"
+    assert red_flagged.source_id == "ignored"
     assert split_01.parent_transaction_id == "split"
     assert split_01.source_id == "split-01"
     assert split_01.parent_payee == "Test Payee"
@@ -122,7 +125,6 @@ def test_prepare_audit_rows_filters_and_parses_rental_transactions() -> None:
     assert split_02.parent_amount == Decimal(-150)
     assert preparation.report.skipped_unapproved == 1
     assert preparation.report.skipped_uncleared == 1
-    assert preparation.report.skipped_ignored == 1
     assert preparation.report.skipped_transfers == 1
     assert preparation.report.skipped_non_rental == 1
     assert preparation.report.skipped_uncategorized == 1
@@ -397,7 +399,9 @@ def test_sync_arguments_default_to_preview() -> None:
     assert parser.parse_args(["--apply"]).apply is True
 
 
-def test_run_reports_preflight_without_sheet_changes(tmp_path: Path) -> None:
+def test_run_preflight_excludes_ignored_association_without_sheet_changes(
+    tmp_path: Path,
+) -> None:
     token_path = tmp_path / "ynab-token.txt"
     token_path.write_text("test-token\n", encoding="utf-8")
     settings = _settings(ynab_access_token_path=token_path)
@@ -433,20 +437,23 @@ def test_run_reports_preflight_without_sheet_changes(tmp_path: Path) -> None:
         tenancy_reader=lambda service, spreadsheet, sheet: _read_tenancies(
             service, spreadsheet, sheet, tenancy_reads
         ),
-        receipt_association_reader=lambda _service, _spreadsheet, _sheet: (),
+        receipt_association_reader=lambda _service, _spreadsheet, _sheet: (
+            ReceiptAssociation("transaction", "", IGNORED_RECEIPT_STATUS),
+        ),
         drive_file_lister=lambda _service, _folder: {},
     )
 
     assert result == 0
     assert google_calls == [(Path("client.json"), Path("token.json"))]
     assert tenancy_reads == [(sheets_service, "spreadsheet-id", "Tenancies")]
-    assert "Eligible Audit rows: 1" in messages
+    assert "Eligible Audit rows: 0" in messages
+    assert "Skipped Receipt Associations Ignored: 1" in messages
     assert "Receipt matching:" in messages
     assert "Automatic receipt matches: 0 (0 split; 0 source rows linked)" in messages
     assert messages[-1] == (
-        "Would rebuild 'Audit' with 1 Audit rows, initialize 'Tenancies' and "
+        "Would rebuild 'Audit' with 0 Audit rows, initialize 'Tenancies' and "
         "'Receipt Associations' if missing, refresh 'Annotations', and rebuild "
-        "'Accountant View' with 1 rows using 0 Tenancies rows. "
+        "'Accountant View' with 0 rows using 0 Tenancies rows. "
         "Add --apply to write them."
     )
 
@@ -743,6 +750,33 @@ def test_apply_receipt_urls_respects_no_receipt_resolution() -> None:
     assert receipt_link_preparation.summary.unmatched_audit_rows == 0
 
 
+def test_apply_receipt_association_exclusions_omits_known_source_rows() -> None:
+    preparation = apply_receipt_association_exclusions(
+        (
+            _audit_row("keep", source_id="keep-source"),
+            _audit_row("ignore", source_id="ignore-source"),
+        ),
+        (
+            ReceiptAssociation("ignore-source", "", IGNORED_RECEIPT_STATUS),
+            ReceiptAssociation("unknown-source", "", IGNORED_RECEIPT_STATUS),
+        ),
+    )
+
+    assert [row.source_id for row in preparation.audit_rows] == ["keep-source"]
+    assert preparation.ignored_source_ids == frozenset({"ignore-source"})
+    assert preparation.validation_issues == (
+        "Receipt Associations has unknown YNAB source ID 'unknown-source'",
+    )
+
+
+def test_apply_receipt_association_exclusions_rejects_squashed_split() -> None:
+    with pytest.raises(ValueError, match="cannot mark a source ID Ignored"):
+        apply_receipt_association_exclusions(
+            (_audit_row("split", source_id="split-source", squash_split=True),),
+            (ReceiptAssociation("split-source", "", IGNORED_RECEIPT_STATUS),),
+        )
+
+
 def test_prepare_accountant_rows_squashes_only_children_with_identical_receipts() -> None:
     audit_rows = (
         _audit_row(
@@ -886,6 +920,7 @@ def test_read_receipt_associations_sheet_reads_source_urls() -> None:
             ["source-1", "https://example.test/one"],
             ["source-1", "https://example.test/two"],
             ["source-2", "", NO_RECEIPT_STATUS],
+            ["source-3", "", IGNORED_RECEIPT_STATUS],
         ],
     )
 
@@ -897,6 +932,7 @@ def test_read_receipt_associations_sheet_reads_source_urls() -> None:
         ReceiptAssociation("source-1", "https://example.test/one"),
         ReceiptAssociation("source-1", "https://example.test/two"),
         ReceiptAssociation("source-2", "", NO_RECEIPT_STATUS),
+        ReceiptAssociation("source-3", "", IGNORED_RECEIPT_STATUS),
     )
     assert service.value_get_requests == [
         {
@@ -1144,7 +1180,6 @@ def _settings(**overrides: Any) -> AppConfig:
         "ynab_access_token_path": Path("ynab-token.txt"),
         "ynab_budget_id": "budget-id",
         "ynab_category_group_prefix": "🏠 10 Irene > ",
-        "ynab_ignore_flag": "red",
         "ynab_squash_split_flag": "blue",
     }
     values.update(overrides)

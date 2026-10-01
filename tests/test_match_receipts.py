@@ -18,7 +18,11 @@ from ynab2sheets.match_receipts import (
     run,
     unknown_receipt_association_source_ids,
 )
-from ynab2sheets.sync import AUDIT_HEADERS, ReceiptAssociation
+from ynab2sheets.sync import (
+    AUDIT_HEADERS,
+    IGNORED_RECEIPT_STATUS,
+    ReceiptAssociation,
+)
 
 
 def test_build_receipt_candidates_keeps_split_children_and_adds_parent_candidate() -> (
@@ -308,6 +312,31 @@ def test_run_reports_manual_associations_without_unmatched_noise(tmp_path: Path)
     assert "Manual receipt resolutions: 1 source rows; 1 receipt files" in messages
 
 
+def test_run_does_not_report_receipt_association_ignored_source(
+    tmp_path: Path,
+) -> None:
+    messages: list[str] = []
+    audit_entries = (
+        _audit_entry("source", "parent", "2026-09-02", "Home Depot", -30),
+    )
+
+    result = run(
+        argparse.Namespace(year=2026, settings=_settings(tmp_path)),
+        writer=messages.append,
+        service_factory=lambda _credentials, _token: (object(), object()),
+        audit_reader=lambda _service, _spreadsheet, _sheet: audit_entries,
+        receipt_association_reader=lambda _service, _spreadsheet, _sheet: (
+            ReceiptAssociation("source", "", IGNORED_RECEIPT_STATUS),
+        ),
+        drive_file_lister=lambda _service, _folder: {},
+    )
+
+    assert result == 0
+    assert "Unmatched Audit transactions: 0" in messages
+    assert "Ignored Receipt Association source IDs: 1" in messages
+    assert "Unknown Receipt Associations source IDs: 0" in messages
+
+
 def _audit_entry(
     source_id: str,
     parent_id: str,
@@ -376,7 +405,6 @@ def _settings(tmp_path: Path) -> AppConfig:
         ynab_access_token_path=tmp_path / "ynab-token.txt",
         ynab_budget_id="budget-id",
         ynab_category_group_prefix="🏠 10 Irene > ",
-        ynab_ignore_flag="red",
         ynab_squash_split_flag="blue",
     )
 

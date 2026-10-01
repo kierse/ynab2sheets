@@ -27,7 +27,6 @@ intake_folder_id = "intake-folder-id"
 access_token_path = "/secure/ynab-token.txt"
 budget_id = "budget-id"
 category_group_prefix = "🏠 10 Irene > "
-ignore_flag = "red"
 squash_split_flag = "blue"
 """.strip(),
         encoding="utf-8",
@@ -74,7 +73,6 @@ match_date_window_days = 7
 access_token_path = "ynab-token.txt"
 budget_id = "budget-id"
 category_group_prefix = "🏠 10 Irene > "
-ignore_flag = "red"
 squash_split_flag = "blue"
 ignore_category_group_prefixes = ["🏠 Other Property > "]
 ignore_ready_to_assign_payee_ids = ["other-property-payee-id"]
@@ -121,11 +119,42 @@ intake_folder_id = "intake-folder-id"
 access_token_path = "ynab-token.txt"
 budget_id = "budget-id"
 category_group_prefix = "🏠 10 Irene > "
-ignore_flag = "red"
 squash_split_flag = "blue"
 """.strip(),
         encoding="utf-8",
     )
 
     with pytest.raises(ConfigError, match="google.token_path is required"):
+        load_config(config_path)
+
+
+def test_load_config_rejects_the_retired_ynab_ignore_flag(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(
+        """
+[google]
+credentials_path = "client.json"
+token_path = "token.json"
+
+[ledger]
+spreadsheet_id = "spreadsheet-id"
+sheet = "Ledger"
+
+[drive]
+intake_folder_id = "intake-folder-id"
+
+[receipts.year_folders]
+"2026" = "receipts-folder-id"
+
+[ynab]
+access_token_path = "ynab-token.txt"
+budget_id = "budget-id"
+category_group_prefix = "🏠 10 Irene > "
+ignore_flag = "red"
+squash_split_flag = "blue"
+""".strip(),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ConfigError, match="ynab.ignore_flag is no longer supported"):
         load_config(config_path)

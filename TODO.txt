@@ -21,6 +21,8 @@ TODO
 
 - find a way to indicate that a receipt comes from the receipt-association tab
 
+- ignore receipts that don't appear on list of transactions
+
 FLAGS
 - ignore transaction
 - squash split transactions

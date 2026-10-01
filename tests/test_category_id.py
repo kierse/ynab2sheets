@@ -109,7 +109,6 @@ def _settings(tmp_path: Path) -> AppConfig:
         ynab_access_token_path=token_path,
         ynab_budget_id="budget-id",
         ynab_category_group_prefix="🏠 10 Irene > ",
-        ynab_ignore_flag="red",
         ynab_squash_split_flag="blue",
     )
 

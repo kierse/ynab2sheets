@@ -22,9 +22,11 @@ from ynab2sheets.rename_receipts import (
 from ynab2sheets.sync import (
     AUDIT_HEADERS,
     AUDIT_SHEET_NAME,
+    IGNORED_RECEIPT_STATUS,
     NO_RECEIPT_STATUS,
     RECEIPT_ASSOCIATIONS_SHEET_NAME,
     ReceiptAssociation,
+    ignored_receipt_association_source_ids,
     read_receipt_associations_sheet,
 )
 
@@ -103,6 +105,7 @@ class ReceiptMatchReport:
     invalid_transactions: tuple[str, ...]
     manually_associated_source_ids: tuple[str, ...]
     manually_associated_receipt_file_ids: tuple[str, ...]
+    ignored_receipt_association_source_ids: tuple[str, ...]
     unknown_receipt_association_source_ids: tuple[str, ...]
 
 
@@ -151,10 +154,19 @@ def run(
         settings.spreadsheet_id,
         RECEIPT_ASSOCIATIONS_SHEET_NAME,
     )
+    ignored_source_ids = ignored_receipt_association_source_ids(receipt_associations)
+    active_receipt_associations = tuple(
+        association
+        for association in receipt_associations
+        if association.receipt_status != IGNORED_RECEIPT_STATUS
+    )
+    matchable_audit_entries = tuple(
+        entry for entry in audit_entries if entry.source_id not in ignored_source_ids
+    )
     manually_associated_source_ids, manually_associated_file_ids = (
         resolved_manual_association_ids(
-            receipt_associations,
-            tuple(entry.source_id for entry in audit_entries),
+            active_receipt_associations,
+            tuple(entry.source_id for entry in matchable_audit_entries),
         )
     )
     receipt_filenames = without_manually_associated_files(
@@ -162,7 +174,7 @@ def run(
         manually_associated_file_ids,
     )
     transactions, invalid_transactions = build_receipt_candidates(
-        audit_entries,
+        matchable_audit_entries,
         args.year,
         manually_associated_source_ids,
     )
@@ -174,11 +186,14 @@ def run(
         invalid_receipts,
         invalid_transactions,
         unknown_receipt_association_source_ids(
-            tuple(association.source_id for association in receipt_associations),
-            audit_entries,
+            tuple(
+                association.source_id for association in active_receipt_associations
+            ),
+            matchable_audit_entries,
         ),
         manually_associated_source_ids,
         manually_associated_file_ids,
+        ignored_source_ids,
     )
     write_report(writer, args.year, report)
     return 0
@@ -482,6 +497,7 @@ def match_receipts(
     unknown_association_source_ids: Sequence[str] = (),
     manually_associated_source_ids: Sequence[str] = (),
     manually_associated_receipt_file_ids: Sequence[str] = (),
+    ignored_receipt_association_source_ids: Sequence[str] = (),
 ) -> ReceiptMatchReport:
     """Find only receipt and transaction pairs that are mutually unambiguous."""
     if date_window_days < 0:
@@ -564,6 +580,9 @@ def match_receipts(
         invalid_transactions=tuple(invalid_transactions),
         manually_associated_source_ids=tuple(sorted(associated_source_ids)),
         manually_associated_receipt_file_ids=tuple(sorted(associated_file_ids)),
+        ignored_receipt_association_source_ids=tuple(
+            sorted(ignored_receipt_association_source_ids)
+        ),
         unknown_receipt_association_source_ids=tuple(unknown_association_source_ids),
     )
 
@@ -581,6 +600,10 @@ def write_report(writer: Writer, year: int, report: ReceiptMatchReport) -> None:
         "Manual receipt resolutions: "
         f"{len(report.manually_associated_source_ids)} source rows; "
         f"{len(report.manually_associated_receipt_file_ids)} receipt files"
+    )
+    writer(
+        "Ignored Receipt Association source IDs: "
+        f"{len(report.ignored_receipt_association_source_ids)}"
     )
     writer(
         "Unknown Receipt Associations source IDs: "

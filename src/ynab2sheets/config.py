@@ -32,7 +32,6 @@ class AppConfig:
     ynab_access_token_path: Path
     ynab_budget_id: str
     ynab_category_group_prefix: str
-    ynab_ignore_flag: str
     ynab_squash_split_flag: str
     ynab_ignore_category_group_prefixes: tuple[str, ...] = ()
     ynab_ignore_ready_to_assign_payee_ids: tuple[str, ...] = ()
@@ -105,10 +104,12 @@ def load_config(path: Path) -> AppConfig:
         for year, folder_id in folder_ids.items()
     ):
         raise ConfigError("receipts.year_folders must map year strings to folder IDs.")
-    ignore_flag = _required_flag(ynab, "ignore_flag")
+    if "ignore_flag" in ynab:
+        raise ConfigError(
+            "ynab.ignore_flag is no longer supported; use Receipt Associations "
+            "with Receipt Status 'Ignored'."
+        )
     squash_split_flag = _required_flag(ynab, "squash_split_flag")
-    if ignore_flag == squash_split_flag:
-        raise ConfigError("ynab.ignore_flag and ynab.squash_split_flag must differ.")
 
     return AppConfig(
         credentials_path=Path(
@@ -129,7 +130,6 @@ def load_config(path: Path) -> AppConfig:
         ynab_category_group_prefix=_required_string(
             ynab, "category_group_prefix", "ynab"
         ),
-        ynab_ignore_flag=ignore_flag,
         ynab_squash_split_flag=squash_split_flag,
         ynab_ignore_category_group_prefixes=_optional_string_list(
             ynab, "ignore_category_group_prefixes", "ynab"
