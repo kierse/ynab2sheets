@@ -80,7 +80,8 @@ AUDIT_HEADERS = (
     "Receipt URLs",
     "Accountant View Status",
 )
-ANNOTATIONS_HEADERS = ("YNAB Parent Transaction ID", "Tag", "Status")
+ANNOTATIONS_HEADERS = ("YNAB Transaction ID", "Tag", "Status")
+LEGACY_ANNOTATIONS_HEADERS = ("YNAB Parent Transaction ID", "Tag", "Status")
 ACCOUNTANT_VIEW_HEADERS = (
     "Date",
     "Unit",
@@ -145,9 +146,9 @@ class AuditRow:
 
 @dataclass(frozen=True)
 class Annotation:
-    """A sheet-owned tag associated with a YNAB parent transaction."""
+    """A sheet-owned tag associated with a YNAB parent or source transaction."""
 
-    parent_transaction_id: str
+    transaction_id: str
     tag: str
     status: str
 
@@ -823,7 +824,19 @@ def run(
         preparation.whole_split_ineligible_parent_ids,
     )
     audit_rows = receipt_link_preparation.audit_rows
-    preview_accountant_rows, squash_issues = prepare_accountant_rows(audit_rows, {})
+    read_annotations = annotations_reader or read_annotations_sheet
+    existing_annotations = read_annotations(
+        sheets_service, settings.spreadsheet_id, ANNOTATIONS_SHEET_NAME
+    )
+    annotations = build_annotations(audit_rows, existing_annotations)
+    active_tags = {
+        annotation.transaction_id: annotation.tag
+        for annotation in annotations
+        if annotation.status == "active"
+    }
+    preview_accountant_rows, squash_issues = prepare_accountant_rows(
+        audit_rows, active_tags
+    )
     report = replace(
         preparation.report,
         audit_rows=len(audit_rows),
@@ -871,16 +884,6 @@ def run(
     receipt_associations_created = initialize_receipt_associations(
         sheets_service, settings.spreadsheet_id, RECEIPT_ASSOCIATIONS_SHEET_NAME
     )
-    read_annotations = annotations_reader or read_annotations_sheet
-    existing_annotations = read_annotations(
-        sheets_service, settings.spreadsheet_id, ANNOTATIONS_SHEET_NAME
-    )
-    annotations = build_annotations(audit_rows, existing_annotations)
-    active_tags = {
-        annotation.parent_transaction_id: annotation.tag
-        for annotation in annotations
-        if annotation.status == "active"
-    }
     accountant_rows, _ = prepare_accountant_rows(audit_rows, active_tags)
     write_audit_sheet = audit_sheet_writer or rebuild_audit_sheet
     write_audit_sheet(
@@ -1159,40 +1162,40 @@ def build_annotations(
     audit_rows: Sequence[AuditRow],
     existing_annotations: Mapping[str, Annotation],
 ) -> tuple[Annotation, ...]:
-    """Preserve current tags and retain tagged, removed rows as orphaned."""
-    active_parent_ids = tuple(
-        dict.fromkeys(row.parent_transaction_id for row in audit_rows)
+    """Retain tags for current IDs and preserve tagged, removed IDs as orphaned."""
+    active_transaction_ids = frozenset(
+        transaction_id
+        for row in audit_rows
+        for transaction_id in (row.parent_transaction_id, row.source_id)
     )
-    active_parent_id_set = set(active_parent_ids)
-    annotations: list[Annotation] = []
-    for parent_id in active_parent_ids:
-        existing_annotation = existing_annotations.get(parent_id)
-        annotations.append(
+    active_annotations: list[Annotation] = []
+    orphaned_annotations: list[Annotation] = []
+    for annotation in existing_annotations.values():
+        if not annotation.tag.strip():
+            continue
+        if annotation.transaction_id in active_transaction_ids:
+            active_annotations.append(
+                Annotation(
+                    transaction_id=annotation.transaction_id,
+                    tag=annotation.tag,
+                    status="active",
+                )
+            )
+            continue
+        orphaned_annotations.append(
             Annotation(
-                parent_transaction_id=parent_id,
-                tag=existing_annotation.tag if existing_annotation else "",
-                status="active",
+                transaction_id=annotation.transaction_id,
+                tag=annotation.tag,
+                status="orphaned",
             )
         )
-    annotations.extend(
-        Annotation(
-            parent_transaction_id=annotation.parent_transaction_id,
-            tag=annotation.tag,
-            status="orphaned",
-        )
-        for annotation in existing_annotations.values()
-        if (
-            annotation.parent_transaction_id not in active_parent_id_set
-            and annotation.tag.strip()
-        )
-    )
-    return tuple(annotations)
+    return tuple(active_annotations + orphaned_annotations)
 
 
 def prepare_accountant_rows(
     audit_rows: Sequence[AuditRow], tags: Mapping[str, str]
 ) -> tuple[tuple[AccountantRow, ...], tuple[str, ...]]:
-    """Build clean rows and reject Squash-flagged splits with mixed categories."""
+    """Build clean rows and reject Squash-flagged splits with incompatible data."""
     included_audit_rows = tuple(
         row
         for row in audit_rows
@@ -1209,7 +1212,7 @@ def prepare_accountant_rows(
     for row in included_audit_rows:
         if not row.squash_split:
             accountant_rows.append(
-                _accountant_row(row, tags.get(row.parent_transaction_id, ""))
+                _accountant_row(row, _resolved_tag(row, tags))
             )
             continue
         if row.parent_transaction_id in processed_squashes:
@@ -1234,10 +1237,18 @@ def prepare_accountant_rows(
                 f"multiple categories: {categories}"
             )
             continue
+        split_tags = {_resolved_tag(item, tags) for item in rows_to_squash}
+        if len(split_tags) != 1:
+            rendered_tags = ", ".join(repr(tag) for tag in sorted(split_tags))
+            issues.append(
+                f"{row.parent_transaction_id}: cannot squash split with "
+                f"multiple tags: {rendered_tags}"
+            )
+            continue
         accountant_rows.append(
             _accountant_row(
                 row,
-                tags.get(row.parent_transaction_id, ""),
+                split_tags.pop(),
                 unit="Main",
                 amount=sum((item.amount for item in rows_to_squash), Decimal(0)),
             )
@@ -1257,7 +1268,7 @@ def prepare_accountant_rows(
 def annotation_sheet_values(rows: Sequence[Annotation]) -> list[list[str]]:
     """Return Google Sheets cell values for the preserved Annotations tab."""
     return [list(ANNOTATIONS_HEADERS)] + [
-        [row.parent_transaction_id, row.tag, row.status] for row in rows
+        [row.transaction_id, row.tag, row.status] for row in rows
     ]
 
 
@@ -1302,6 +1313,11 @@ def _accountant_row(
     )
 
 
+def _resolved_tag(audit_row: AuditRow, tags: Mapping[str, str]) -> str:
+    """Return a source tag when present, otherwise inherit the parent tag."""
+    return tags.get(audit_row.source_id, tags.get(audit_row.parent_transaction_id, ""))
+
+
 def _category_label(type_1: str, type_2: str) -> str:
     """Render an Accountant category in the same notation used in YNAB."""
     return type_1 if not type_2 else f"{type_1} > {type_2}"
@@ -1341,7 +1357,10 @@ def read_annotations_sheet(
     values = response.get("values", [])
     if not values:
         return {}
-    if values[0] != list(ANNOTATIONS_HEADERS):
+    if values[0] not in (
+        list(ANNOTATIONS_HEADERS),
+        list(LEGACY_ANNOTATIONS_HEADERS),
+    ):
         raise ValueError(
             f"{sheet_name!r} must begin with these headers: "
             f"{', '.join(ANNOTATIONS_HEADERS)}."
@@ -1350,16 +1369,16 @@ def read_annotations_sheet(
     for row_number, row in enumerate(values[1:], start=2):
         if not isinstance(row, list):
             raise TypeError(f"{sheet_name!r} row {row_number} is not valid.")
-        parent_id = _row_text(row, 0)
-        if not parent_id:
+        transaction_id = _row_text(row, 0)
+        if not transaction_id:
             continue
-        if parent_id in annotations:
+        if transaction_id in annotations:
             raise ValueError(
-                f"{sheet_name!r} has duplicate YNAB parent transaction ID "
-                f"{parent_id!r}."
+                f"{sheet_name!r} has duplicate YNAB transaction ID "
+                f"{transaction_id!r}."
             )
-        annotations[parent_id] = Annotation(
-            parent_transaction_id=parent_id,
+        annotations[transaction_id] = Annotation(
+            transaction_id=transaction_id,
             tag=_row_text(row, 1),
             status=_row_text(row, 2),
         )

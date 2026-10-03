@@ -475,6 +475,7 @@ def test_run_preflight_excludes_ignored_association_without_sheet_changes(
         tenancy_reader=lambda service, spreadsheet, sheet: _read_tenancies(
             service, spreadsheet, sheet, tenancy_reads
         ),
+        annotations_reader=lambda _service, _spreadsheet, _sheet: {},
         receipt_association_reader=lambda _service, _spreadsheet, _sheet: (
             ReceiptAssociation("transaction", "", IGNORED_RECEIPT_STATUS),
         ),
@@ -527,6 +528,7 @@ def test_run_logs_configured_exclusions_when_verbose(
         client_factory=lambda token: _fake_client(token, FakeClient()),
         google_services_factory=lambda _credentials, _token: (object(), object()),
         tenancy_reader=lambda _service, _spreadsheet, _sheet: (),
+        annotations_reader=lambda _service, _spreadsheet, _sheet: {},
         receipt_association_reader=lambda _service, _spreadsheet, _sheet: (),
         drive_file_lister=lambda _service, _folder: {},
     )
@@ -645,10 +647,12 @@ def test_run_apply_rebuilds_all_sync_tabs(tmp_path: Path) -> None:
     )
 
 
-def test_build_annotations_preserves_tags_and_only_keeps_tagged_orphans() -> None:
-    audit_rows = (_audit_row("current"), _audit_row("new"))
+def test_build_annotations_only_keeps_tagged_active_and_orphaned_ids() -> None:
+    audit_rows = (_audit_row("current"),)
     existing_annotations = {
         "current": Annotation("current", "2026 unit 01 reno", "active"),
+        "current-source": Annotation("current-source", "child reno", "active"),
+        "untagged-current": Annotation("untagged-current", "", "active"),
         "removed": Annotation("removed", "old project", "active"),
         "untagged-removed": Annotation("untagged-removed", "", "active"),
     }
@@ -657,7 +661,7 @@ def test_build_annotations_preserves_tags_and_only_keeps_tagged_orphans() -> Non
 
     assert annotations == (
         Annotation("current", "2026 unit 01 reno", "active"),
-        Annotation("new", "", "active"),
+        Annotation("current-source", "child reno", "active"),
         Annotation("removed", "old project", "orphaned"),
     )
 
@@ -696,6 +700,55 @@ def test_prepare_accountant_rows_squashes_matching_categories_to_main() -> None:
     assert rows[1].tag == "project tag"
     assert rows[1].receipt_urls == ("https://example.test/shared",)
     assert accountant_view_values(rows)[0] == list(ACCOUNTANT_VIEW_HEADERS)
+
+
+def test_prepare_accountant_rows_source_tag_overrides_parent_tag() -> None:
+    audit_rows = (
+        _audit_row("split", source_id="split-01", unit="1", is_split=True),
+        _audit_row("split", source_id="split-02", unit="2", is_split=True),
+    )
+
+    rows, issues = prepare_accountant_rows(
+        audit_rows,
+        {"split": "whole project", "split-01": "unit 01 project"},
+    )
+
+    assert issues == ()
+    assert [row.tag for row in rows] == ["unit 01 project", "whole project"]
+
+
+def test_prepare_accountant_rows_rejects_squash_with_different_resolved_tags() -> None:
+    audit_rows = (
+        _audit_row(
+            "split",
+            source_id="split-01",
+            unit="1",
+            amount=Decimal(-10),
+            receipt_urls=("https://example.test/shared",),
+            squash_split=True,
+        ),
+        _audit_row(
+            "split",
+            source_id="split-02",
+            unit="2",
+            amount=Decimal(-20),
+            receipt_urls=("https://example.test/shared",),
+            squash_split=True,
+        ),
+    )
+
+    rows, issues = prepare_accountant_rows(
+        audit_rows,
+        {"split": "whole project", "split-01": "unit 01 project"},
+    )
+
+    assert rows == ()
+    assert issues == (
+        (
+            "split: cannot squash split with multiple tags: "
+            "'unit 01 project', 'whole project'"
+        ),
+    )
 
 
 def test_apply_receipt_urls_matches_a_parent_receipt_to_every_split_child() -> None:
@@ -926,7 +979,7 @@ def test_read_annotations_sheet_rejects_duplicate_transaction_ids() -> None:
         ],
     )
 
-    with pytest.raises(ValueError, match="duplicate YNAB parent transaction ID"):
+    with pytest.raises(ValueError, match="duplicate YNAB transaction ID"):
         read_annotations_sheet(service, "spreadsheet-id", "Annotations")
 
 
@@ -953,6 +1006,22 @@ def test_read_annotations_sheet_returns_existing_tags() -> None:
             "majorDimension": "ROWS",
         }
     ]
+
+
+def test_read_annotations_sheet_accepts_legacy_parent_id_header() -> None:
+    service = _FakeSheetsService(
+        existing_sheet_names=["Annotations"],
+        annotation_values=[
+            ["YNAB Parent Transaction ID", "Tag", "Status"],
+            ["transaction", "2026 unit 01 reno", "active"],
+        ],
+    )
+
+    annotations = read_annotations_sheet(service, "spreadsheet-id", "Annotations")
+
+    assert annotations == {
+        "transaction": Annotation("transaction", "2026 unit 01 reno", "active")
+    }
 
 
 def test_read_tenancies_sheet_reads_historical_records() -> None:

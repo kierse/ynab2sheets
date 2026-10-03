@@ -221,12 +221,17 @@ Add `--apply` to create or fully rebuild three tool-owned tabs:
   retain the parent payee and total amount for receipt matching; those two
   fields are blank for ordinary transactions. Its `Receipt URLs` values are
   generated from automatic matches and Receipt Associations.
-- `Annotations` preserves a manually maintained `Tag` for every YNAB parent
-  transaction ID. Its `Status` is managed by the tool: active transactions are
-  `active`, while removed transactions with a nonblank tag remain as
-  `orphaned` rows so their tags are never silently lost. Untagged orphaned rows
-  are removed on the next applied sync. Do not add other data to this
-  tool-owned tab.
+- `Annotations` contains only IDs with a manually maintained, nonblank `Tag`.
+  Add either an Audit-row `YNAB Parent Transaction ID` to tag every child of a
+  split, or a `YNAB Source ID` to tag only that source transaction. A source
+  tag overrides an inherited parent tag. Its `Status` is managed by the tool:
+  current IDs are `active`, while removed IDs remain `orphaned` so their tags
+  are never silently lost. Clearing a tag removes its row on the next applied
+  sync. An older `YNAB Parent Transaction ID` header is accepted once and
+  upgraded to `YNAB Transaction ID` by the next applied sync. A squashed split
+  must resolve to one common tag; use a parent tag or remove its squash flag
+  when individual child tags differ. Do not add other data to this tool-owned
+  tab.
 - `Accountant View` is rebuilt from Audit and active annotations. It follows
   the ledger's clean layout—date, unit, payee, types, tag, amount, and YNAB
   memo—without raw IDs or Audit-row links. It also includes generated receipt
