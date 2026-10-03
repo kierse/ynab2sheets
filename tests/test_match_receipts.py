@@ -12,6 +12,7 @@ from ynab2sheets.match_receipts import (
     AuditTransaction,
     ReceiptFile,
     build_receipt_candidates,
+    find_ineligible_whole_split_parent_ids,
     match_receipts,
     parse_receipt_files,
     read_audit_entries,
@@ -119,6 +120,80 @@ def test_match_receipts_matches_parent_total_and_covers_every_split_child() -> N
     assert report.matches[0].transaction.source_ids == ("split-main", "split-unit-1")
     assert report.matches[0].transaction.is_parent_candidate is True
     assert report.unmatched_transactions == ()
+
+
+def test_build_receipt_candidates_silently_skips_ineligible_whole_split_match() -> (
+    None
+):
+    entries = (
+        _audit_entry(
+            "included-child",
+            "split-parent",
+            "2026-09-02",
+            "Child Payee",
+            -10,
+            is_split=True,
+            parent_payee="Home Depot",
+            parent_amount=-30,
+        ),
+    )
+    ynab_transactions = (
+        {
+            "id": "split-parent",
+            "subtransactions": [
+                {"id": "included-child", "deleted": False},
+                {"id": "ignored-child", "deleted": False},
+            ],
+        },
+    )
+
+    ineligible_parent_ids = find_ineligible_whole_split_parent_ids(
+        entries, ynab_transactions
+    )
+    candidates, invalid = build_receipt_candidates(
+        entries,
+        2026,
+        whole_split_ineligible_parent_ids=ineligible_parent_ids,
+    )
+
+    assert ineligible_parent_ids == frozenset({"split-parent"})
+    assert [candidate.source_ids for candidate in candidates] == [
+        ("included-child",),
+    ]
+    assert invalid == ()
+
+
+def test_build_receipt_candidates_silently_skips_split_without_parent_payee() -> (
+    None
+):
+    entries = (
+        _audit_entry(
+            "first-child",
+            "split-parent",
+            "2026-09-02",
+            "First Child Payee",
+            -10,
+            is_split=True,
+            parent_amount=-30,
+        ),
+        _audit_entry(
+            "second-child",
+            "split-parent",
+            "2026-09-02",
+            "Second Child Payee",
+            -20,
+            is_split=True,
+            parent_amount=-30,
+        ),
+    )
+
+    candidates, invalid = build_receipt_candidates(entries, 2026)
+
+    assert [candidate.source_ids for candidate in candidates] == [
+        ("first-child",),
+        ("second-child",),
+    ]
+    assert invalid == ()
 
 
 def test_parse_receipt_files_requires_date_payee_and_cost() -> None:
@@ -310,6 +385,48 @@ def test_run_reports_manual_associations_without_unmatched_noise(tmp_path: Path)
     assert "Unmatched receipts: 0" in messages
     assert "Unmatched Audit transactions: 0" in messages
     assert "Manual receipt resolutions: 1 source rows; 1 receipt files" in messages
+
+
+def test_run_uses_ynab_split_structure_to_skip_partial_whole_split_match(
+    tmp_path: Path,
+) -> None:
+    messages: list[str] = []
+    audit_entries = (
+        _audit_entry(
+            "included-child",
+            "split-parent",
+            "2026-09-02",
+            "Child Payee",
+            -10,
+            is_split=True,
+            parent_payee="Home Depot",
+            parent_amount=-30,
+        ),
+    )
+
+    result = run(
+        argparse.Namespace(year=2026, settings=_settings(tmp_path)),
+        writer=messages.append,
+        service_factory=lambda _credentials, _token: (object(), object()),
+        audit_reader=lambda _service, _spreadsheet, _sheet: audit_entries,
+        receipt_association_reader=lambda _service, _spreadsheet, _sheet: (),
+        drive_file_lister=lambda _service, _folder: {
+            "receipt": "2026-09-01 - Home Depot - 30.00 - nails.pdf"
+        },
+        ynab_transaction_reader=lambda _settings: (
+            {
+                "id": "split-parent",
+                "subtransactions": [
+                    {"id": "included-child", "deleted": False},
+                    {"id": "ignored-child", "deleted": False},
+                ],
+            },
+        ),
+    )
+
+    assert result == 0
+    assert not any(message.startswith("MATCH SPLIT:") for message in messages)
+    assert not any(message.startswith("UNUSABLE TRANSACTION:") for message in messages)
 
 
 def test_run_does_not_report_receipt_association_ignored_source(

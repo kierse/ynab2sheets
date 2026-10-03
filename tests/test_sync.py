@@ -152,6 +152,35 @@ def test_prepare_audit_rows_accepts_a_single_type_category() -> None:
     assert preparation.report.validation_issues == ()
 
 
+def test_prepare_audit_rows_marks_split_ineligible_when_a_child_is_ignored() -> None:
+    categories = {
+        "main-hydro": CategoryInfo(
+            "main-hydro", "🏠 10 Irene > Main", "Utility > Hydro"
+        )
+    }
+    transactions = [
+        {
+            **_transaction("split", amount=-30000, payee_name="Home Depot"),
+            "subtransactions": [
+                _subtransaction("included-child", "main-hydro", amount=-10000),
+                _subtransaction("ignored-child", "main-hydro", amount=-20000),
+            ],
+        }
+    ]
+
+    preparation = prepare_audit_rows(
+        transactions,
+        categories,
+        _accounts(),
+        (),
+        _settings(),
+        ("ignored-child",),
+    )
+
+    assert [row.source_id for row in preparation.audit_rows] == ["included-child"]
+    assert preparation.whole_split_ineligible_parent_ids == frozenset({"split"})
+
+
 def test_prepare_audit_rows_skips_configured_category_groups_and_ready_to_assign_payees() -> None:
     categories = {
         "main-hydro": CategoryInfo(
@@ -425,7 +454,16 @@ def test_run_preflight_excludes_ignored_association_without_sheet_changes(
 
         def fetch_transactions(self, plan_id: str) -> list[Mapping[str, Any]]:
             assert plan_id == "budget-id"
-            return [_transaction("transaction", category_id="hydro")]
+            return [
+                _transaction(
+                    "transaction",
+                    amount=1000,
+                    account_id="chequing-id",
+                    category_id=None,
+                    category_name="Inflow: Ready to Assign",
+                    payee_name="TD Bank",
+                )
+            ]
 
     result = run(
         argparse.Namespace(settings=settings),
@@ -707,6 +745,35 @@ def test_apply_receipt_urls_matches_a_parent_receipt_to_every_split_child() -> N
         (receipt_url,),
         (receipt_url,),
     ]
+
+
+def test_apply_receipt_urls_does_not_match_parent_receipt_to_partial_split() -> None:
+    audit_rows = (
+        _audit_row(
+            "split",
+            source_id="included-child",
+            payee="Child Payee",
+            amount=Decimal(-10),
+            is_split=True,
+            parent_payee="Home Depot",
+            parent_amount=Decimal(-30),
+        ),
+    )
+
+    receipt_link_preparation = apply_receipt_urls(
+        audit_rows,
+        (),
+        _settings(),
+        object(),
+        lambda _service, _folder: {
+            "receipt-id": "2026-09-21 - Home Depot - 30.00 - nails.pdf"
+        },
+        ("split",),
+    )
+
+    assert receipt_link_preparation.audit_rows[0].receipt_urls == ()
+    assert receipt_link_preparation.summary.automatic_matches == 0
+    assert receipt_link_preparation.summary.unusable_audit_rows == 0
 
 
 def test_apply_receipt_urls_respects_manual_associations() -> None:

@@ -253,6 +253,8 @@ class SyncPreparation:
 
     audit_rows: tuple[AuditRow, ...]
     report: SyncReport
+    known_source_ids: frozenset[str]
+    whole_split_ineligible_parent_ids: frozenset[str]
 
 
 def _parse_unit(group_name: str, prefix: str) -> str | None:
@@ -435,15 +437,20 @@ def prepare_audit_rows(
     accounts: Mapping[str, AccountInfo],
     tenancies: Sequence[Tenancy],
     settings: AppConfig,
+    ignored_source_ids: Sequence[str] = (),
 ) -> SyncPreparation:
     """Filter and normalize YNAB data into future Audit rows without writing it."""
     rows: list[AuditRow] = []
     issues: list[str] = []
     configured_exclusions: list[ConfiguredExclusion] = []
+    known_source_ids: set[str] = set()
+    split_child_source_ids_by_parent: dict[str, frozenset[str]] = {}
+    ignored_source_id_set = frozenset(ignored_source_ids)
     skipped = {
         "deleted": 0,
         "unapproved": 0,
         "uncleared": 0,
+        "receipt_association_ignored": 0,
         "transfers": 0,
         "non_rental": 0,
         "uncategorized": 0,
@@ -481,12 +488,29 @@ def prepare_audit_rows(
                 "subtransactions."
         )
         is_split = bool(subtransactions)
+        entries = subtransactions or [transaction]
+        source_ids = frozenset(
+            required_text(entry, "id", "transaction entry")
+            for entry in entries
+            if entry.get("deleted") is not True
+        )
+        known_source_ids.update(source_ids)
+        if is_split:
+            split_child_source_ids_by_parent[transaction_id] = source_ids
+        squash_split = (
+            is_split
+            and _flag(transaction.get("flag_color"))
+            == settings.ynab_squash_split_flag
+        )
         parent_payee = _text(transaction.get("payee_name")) if is_split else ""
         parent_amount = (
             _milliunits_to_decimal(transaction.get("amount")) if is_split else None
         )
         if is_split and parent_amount is None:
             issues.append(f"{transaction_id}: invalid parent transaction amount")
+        if not is_split and transaction_id in ignored_source_id_set:
+            skipped["receipt_association_ignored"] += 1
+            continue
         if not is_split:
             ignored_payee_id = _configured_ready_to_assign_payee_id_is_ignored(
                 transaction, settings
@@ -518,7 +542,6 @@ def prepare_audit_rows(
                 issues.append(income_issue)
             if income_row is not None or income_issue is not None:
                 continue
-        entries = subtransactions or [transaction]
         account: AccountInfo | None = None
         transaction_type: str | None = None
         account_checked = False
@@ -532,6 +555,16 @@ def prepare_audit_rows(
                 skipped["transfers"] += 1
                 continue
             source_id = required_text(entry, "id", "transaction entry")
+            if source_id in ignored_source_id_set:
+                if squash_split:
+                    raise ValueError(
+                        "Receipt Associations cannot mark a source ID Ignored in a "
+                        "squashed split: "
+                        f"{source_id} (parent {transaction_id}). Remove Ignored "
+                        "or the YNAB squash flag."
+                    )
+                skipped["receipt_association_ignored"] += 1
+                continue
             category_id = entry.get("category_id")
             if not isinstance(category_id, str) or not category_id:
                 skipped["uncategorized"] += 1
@@ -615,9 +648,7 @@ def prepare_audit_rows(
                     cleared=cleared,
                     flag_color=flag_color,
                     is_split=is_split,
-                    squash_split=(
-                        is_split and flag_color == settings.ynab_squash_split_flag
-                    ),
+                    squash_split=squash_split,
                     receipt_urls=(),
                     accountant_view_status=ACCOUNTANT_VIEW_STATUS_INCLUDED,
                 )
@@ -629,7 +660,9 @@ def prepare_audit_rows(
         skipped_deleted=skipped["deleted"],
         skipped_unapproved=skipped["unapproved"],
         skipped_uncleared=skipped["uncleared"],
-        skipped_receipt_association_ignored=0,
+        skipped_receipt_association_ignored=skipped[
+            "receipt_association_ignored"
+        ],
         skipped_transfers=skipped["transfers"],
         skipped_non_rental=skipped["non_rental"],
         skipped_uncategorized=skipped["uncategorized"],
@@ -657,17 +690,33 @@ def prepare_audit_rows(
         configured_exclusions=tuple(configured_exclusions),
         validation_issues=tuple(issues),
     )
-    return SyncPreparation(audit_rows=tuple(rows), report=report)
+    audit_source_ids_by_parent: dict[str, set[str]] = defaultdict(set)
+    for row in rows:
+        if row.is_split:
+            audit_source_ids_by_parent[row.parent_transaction_id].add(row.source_id)
+    whole_split_ineligible_parent_ids = frozenset(
+        parent_id
+        for parent_id, source_ids in split_child_source_ids_by_parent.items()
+        if audit_source_ids_by_parent[parent_id] != source_ids
+    )
+    return SyncPreparation(
+        audit_rows=tuple(rows),
+        report=report,
+        known_source_ids=frozenset(known_source_ids),
+        whole_split_ineligible_parent_ids=whole_split_ineligible_parent_ids,
+    )
 
 
 def apply_receipt_association_exclusions(
     audit_rows: Sequence[AuditRow],
     associations: Sequence[ReceiptAssociation],
+    known_source_ids: Sequence[str] = (),
 ) -> ReceiptAssociationExclusionPreparation:
     """Omit explicitly ignored source rows and reject partial squashed splits."""
     ignored_source_ids = ignored_receipt_association_source_ids(associations)
-    known_source_ids = {row.source_id for row in audit_rows}
-    known_ignored_source_ids = ignored_source_ids.intersection(known_source_ids)
+    all_known_source_ids = {row.source_id for row in audit_rows}
+    all_known_source_ids.update(known_source_ids)
+    known_ignored_source_ids = ignored_source_ids.intersection(all_known_source_ids)
     squashed_rows = tuple(
         row
         for row in audit_rows
@@ -682,7 +731,7 @@ def apply_receipt_association_exclusions(
             "Receipt Associations cannot mark a source ID Ignored in a squashed "
             f"split: {details}. Remove Ignored or the YNAB squash flag."
         )
-    unknown_source_ids = sorted(ignored_source_ids.difference(known_source_ids))
+    unknown_source_ids = sorted(ignored_source_ids.difference(all_known_source_ids))
     return ReceiptAssociationExclusionPreparation(
         audit_rows=tuple(
             row for row in audit_rows if row.source_id not in known_ignored_source_ids
@@ -742,18 +791,24 @@ def run(
     tenancies = read_tenancies(
         sheets_service, settings.spreadsheet_id, TENANCIES_SHEET_NAME
     )
-    preparation = prepare_audit_rows(
-        transactions, categories, accounts, tenancies, settings
-    )
     read_receipt_associations = (
         receipt_association_reader or read_receipt_associations_sheet
     )
     receipt_associations = read_receipt_associations(
         sheets_service, settings.spreadsheet_id, RECEIPT_ASSOCIATIONS_SHEET_NAME
     )
+    preparation = prepare_audit_rows(
+        transactions,
+        categories,
+        accounts,
+        tenancies,
+        settings,
+        ignored_receipt_association_source_ids(receipt_associations),
+    )
     association_exclusion_preparation = apply_receipt_association_exclusions(
         preparation.audit_rows,
         receipt_associations,
+        preparation.known_source_ids,
     )
     receipt_link_preparation = apply_receipt_urls(
         association_exclusion_preparation.audit_rows,
@@ -765,6 +820,7 @@ def run(
         settings,
         drive_service,
         drive_file_lister,
+        preparation.whole_split_ineligible_parent_ids,
     )
     audit_rows = receipt_link_preparation.audit_rows
     preview_accountant_rows, squash_issues = prepare_accountant_rows(audit_rows, {})
@@ -982,6 +1038,7 @@ def apply_receipt_urls(
     settings: AppConfig,
     drive_service: Any,
     drive_file_lister: DriveFileLister = list_files_in_folder_tree,
+    whole_split_ineligible_parent_ids: Sequence[str] = (),
 ) -> ReceiptLinkPreparation:
     """Merge manual and unambiguous automatic receipt URLs into Audit rows."""
     from ynab2sheets.match_receipts import (
@@ -1044,6 +1101,7 @@ def apply_receipt_urls(
             audit_entries,
             year,
             manually_associated_source_ids,
+            whole_split_ineligible_parent_ids,
         )
         if not candidates:
             continue

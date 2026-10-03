@@ -292,10 +292,13 @@ ynab2sheets match-receipts --year 2026
 
 This is a report-only command: it never changes Drive files, Sheet values, or
 receipt links. It only considers outgoing Audit transactions. Each Audit source
-row is a separate candidate using its own payee and amount. For a split, it also
-adds a temporary whole-split candidate using the shared date plus the YNAB
-parent payee and amount; a match to that candidate applies the receipt to every
-child source row during sync. It never combines or replaces Audit rows.
+row is a separate candidate using its own payee and amount. For a complete
+split, it also adds a temporary whole-split candidate using the shared date plus
+the YNAB parent payee and amount; a match to that candidate applies the receipt
+to every child source row during sync. `match-receipts` checks YNAB's current
+split structure before attempting this: if a child was ignored or otherwise is
+not in Audit, it silently uses child-level matching only. It never combines or
+replaces Audit rows.
 
 A match requires an exact absolute amount, a normalized payee match (ignoring
 casing, punctuation, and accents), and a receipt/YNAB date difference no

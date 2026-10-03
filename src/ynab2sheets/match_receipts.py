@@ -29,12 +29,14 @@ from ynab2sheets.sync import (
     ignored_receipt_association_source_ids,
     read_receipt_associations_sheet,
 )
+from ynab2sheets.ynab import YnabClient, load_access_token
 
 Writer = Callable[[str], None]
 ServiceFactory = Callable[[Path, Path], tuple[Any, Any]]
 AuditReader = Callable[[Any, str, str], tuple["AuditEntry", ...]]
 ReceiptAssociationReader = Callable[[Any, str, str], Sequence[ReceiptAssociation]]
 DriveFileLister = Callable[[Any, str], Mapping[str, str]]
+YnabTransactionReader = Callable[[AppConfig], Sequence[Mapping[str, Any]]]
 
 
 @dataclass(frozen=True)
@@ -130,6 +132,7 @@ def run(
     audit_reader: AuditReader | None = None,
     receipt_association_reader: ReceiptAssociationReader | None = None,
     drive_file_lister: DriveFileLister = list_files_in_folder_tree,
+    ynab_transaction_reader: YnabTransactionReader | None = None,
 ) -> int:
     """Print a read-only match report for one receipt year."""
     settings: AppConfig = args.settings
@@ -163,6 +166,20 @@ def run(
     matchable_audit_entries = tuple(
         entry for entry in audit_entries if entry.source_id not in ignored_source_ids
     )
+    whole_split_ineligible_parent_ids = frozenset()
+    if any(
+        entry.is_split and entry.transaction_date.year == args.year
+        for entry in matchable_audit_entries
+    ):
+        read_ynab_transactions = (
+            ynab_transaction_reader or read_ynab_transactions_for_match_receipts
+        )
+        whole_split_ineligible_parent_ids = (
+            find_ineligible_whole_split_parent_ids(
+                matchable_audit_entries,
+                read_ynab_transactions(settings),
+            )
+        )
     manually_associated_source_ids, manually_associated_file_ids = (
         resolved_manual_association_ids(
             active_receipt_associations,
@@ -177,6 +194,7 @@ def run(
         matchable_audit_entries,
         args.year,
         manually_associated_source_ids,
+        whole_split_ineligible_parent_ids,
     )
     receipts, invalid_receipts = parse_receipt_files(receipt_filenames)
     report = match_receipts(
@@ -197,6 +215,53 @@ def run(
     )
     write_report(writer, args.year, report)
     return 0
+
+
+def read_ynab_transactions_for_match_receipts(
+    settings: AppConfig,
+) -> Sequence[Mapping[str, Any]]:
+    """Fetch the YNAB split structure needed for whole-split eligibility."""
+    client = YnabClient(load_access_token(settings.ynab_access_token_path))
+    return client.fetch_transactions(settings.ynab_budget_id)
+
+
+def find_ineligible_whole_split_parent_ids(
+    audit_entries: Sequence[AuditEntry],
+    ynab_transactions: Sequence[Mapping[str, Any]],
+) -> frozenset[str]:
+    """Find Audit splits missing one or more current YNAB child transactions."""
+    audit_source_ids_by_parent: dict[str, set[str]] = defaultdict(set)
+    for entry in audit_entries:
+        if entry.is_split:
+            audit_source_ids_by_parent[entry.parent_transaction_id].add(entry.source_id)
+
+    ynab_source_ids_by_parent: dict[str, frozenset[str]] = {}
+    for transaction in ynab_transactions:
+        parent_id = transaction.get("id")
+        if parent_id not in audit_source_ids_by_parent:
+            continue
+        subtransactions = transaction.get("subtransactions")
+        if not isinstance(subtransactions, list) or not all(
+            isinstance(entry, Mapping) for entry in subtransactions
+        ):
+            continue
+        source_ids = frozenset(
+            source_id
+            for entry in subtransactions
+            if entry.get("deleted") is not True
+            and isinstance((source_id := entry.get("id")), str)
+            and source_id
+        )
+        if len(source_ids) == sum(
+            entry.get("deleted") is not True for entry in subtransactions
+        ):
+            ynab_source_ids_by_parent[parent_id] = source_ids
+
+    return frozenset(
+        parent_id
+        for parent_id, audit_source_ids in audit_source_ids_by_parent.items()
+        if ynab_source_ids_by_parent.get(parent_id) != audit_source_ids
+    )
 
 
 def read_audit_entries(
@@ -313,9 +378,11 @@ def build_receipt_candidates(
     entries: Sequence[AuditEntry],
     year: int,
     manually_associated_source_ids: Sequence[str] = (),
+    whole_split_ineligible_parent_ids: Sequence[str] = (),
 ) -> tuple[tuple[AuditTransaction, ...], tuple[str, ...]]:
     """Build child-row and whole-split receipt candidates for one calendar year."""
     associated_source_ids = frozenset(manually_associated_source_ids)
+    ineligible_parent_ids = frozenset(whole_split_ineligible_parent_ids)
     by_parent: dict[str, list[AuditEntry]] = defaultdict(list)
     for entry in entries:
         if entry.transaction_date.year == year:
@@ -331,15 +398,14 @@ def build_receipt_candidates(
                 associated_source_ids,
             )
         )
-        parent_candidate, parent_issue = _whole_split_receipt_candidate(
-            parent_id,
-            parent_entries,
-            associated_source_ids,
-        )
-        if parent_issue is not None:
-            invalid.append(parent_issue)
-        elif parent_candidate is not None:
-            transactions.append(parent_candidate)
+        if parent_id not in ineligible_parent_ids:
+            parent_candidate = _whole_split_receipt_candidate(
+                parent_id,
+                parent_entries,
+                associated_source_ids,
+            )
+            if parent_candidate is not None:
+                transactions.append(parent_candidate)
     return (
         tuple(
             sorted(
@@ -392,63 +458,45 @@ def _whole_split_receipt_candidate(
     parent_id: str,
     entries: Sequence[AuditEntry],
     manually_associated_source_ids: frozenset[str],
-) -> tuple[AuditTransaction | None, str | None]:
+) -> AuditTransaction | None:
     """Return one parent-total candidate without replacing any child candidate."""
     split_entries = tuple(entry for entry in entries if entry.is_split)
     if not split_entries:
-        return None, None
+        return None
 
     source_ids = tuple(dict.fromkeys(entry.source_id for entry in split_entries))
     if set(source_ids).intersection(manually_associated_source_ids):
-        return None, None
+        return None
     dates = {entry.transaction_date for entry in split_entries}
     if len(dates) != 1:
-        return (
-            None,
-            f"{parent_id}: split Audit rows have multiple transaction dates",
-        )
+        return None
     parent_payees = {
         _normalize_payee(entry.parent_payee)
         for entry in split_entries
         if _normalize_payee(entry.parent_payee)
     }
     if len(parent_payees) != 1:
-        return (
-            None,
-            (
-                f"{parent_id}: split Audit rows do not have one usable parent "
-                "payee for matching"
-            ),
-        )
+        return None
     parent_amounts = {entry.parent_amount for entry in split_entries}
     if len(parent_amounts) != 1 or None in parent_amounts:
-        return (
-            None,
-            (
-                f"{parent_id}: split Audit rows do not have one usable parent "
-                "amount for matching"
-            ),
-        )
+        return None
     parent_amount = parent_amounts.pop()
     assert parent_amount is not None
     if parent_amount >= 0:
-        return None, None
+        return None
     parent_payee = next(
         entry.parent_payee
         for entry in split_entries
         if _normalize_payee(entry.parent_payee)
     )
-    return (
-        AuditTransaction(
-            parent_transaction_id=parent_id,
-            source_ids=source_ids,
-            transaction_date=dates.pop(),
-            payee=parent_payee,
-            normalized_payee=parent_payees.pop(),
-            amount=abs(parent_amount),
-            is_parent_candidate=True,
-        ),
-        None,
+    return AuditTransaction(
+        parent_transaction_id=parent_id,
+        source_ids=source_ids,
+        transaction_date=dates.pop(),
+        payee=parent_payee,
+        normalized_payee=parent_payees.pop(),
+        amount=abs(parent_amount),
+        is_parent_candidate=True,
     )
 
 
