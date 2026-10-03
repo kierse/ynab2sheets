@@ -44,6 +44,8 @@ AuditSheetWriter = Callable[[Any, str, str, Sequence["AuditRow"]], None]
 AnnotationReader = Callable[[Any, str, str], Mapping[str, "Annotation"]]
 TenancyReader = Callable[[Any, str, str], Sequence["Tenancy"]]
 TenanciesSheetInitializer = Callable[[Any, str, str], bool]
+ManualEntriesReader = Callable[[Any, str, str], Sequence["AccountantRow"]]
+ManualEntriesSheetInitializer = Callable[[Any, str, str], bool]
 ReceiptAssociationsSheetInitializer = Callable[[Any, str, str], bool]
 ReceiptAssociationReader = Callable[[Any, str, str], Sequence["ReceiptAssociation"]]
 DriveFileLister = Callable[[Any, str], Mapping[str, str]]
@@ -53,6 +55,7 @@ AUDIT_SHEET_NAME = "Audit"
 ANNOTATIONS_SHEET_NAME = "Annotations"
 ACCOUNTANT_VIEW_SHEET_NAME = "Accountant View"
 TENANCIES_SHEET_NAME = "Tenancies"
+MANUAL_ENTRIES_SHEET_NAME = "Manual Entries"
 RECEIPT_ASSOCIATIONS_SHEET_NAME = "Receipt Associations"
 ACCOUNTANT_VIEW_STATUS_INCLUDED = "Included"
 ACCOUNTANT_VIEW_STATUS_NEEDS_TENANCY = "Needs tenancy mapping"
@@ -93,6 +96,7 @@ ACCOUNTANT_VIEW_HEADERS = (
     "Receipt URLs",
     "Comments",
 )
+MANUAL_ENTRIES_HEADERS = ACCOUNTANT_VIEW_HEADERS
 TENANCIES_HEADERS = ("Payee", "Unit", "Start Date", "End Date")
 NO_RECEIPT_STATUS = "No receipt"
 IGNORED_RECEIPT_STATUS = "Ignored"
@@ -241,6 +245,7 @@ class SyncReport:
     unmatched_tenant_inflows: int
     skipped_configured_category_group_prefix: int
     skipped_configured_ready_to_assign_payee_id: int
+    manual_entries: int
     accountant_rows: int
     skipped_invalid_squashes: int
     receipt_matching: ReceiptMatchingSummary
@@ -674,6 +679,7 @@ def prepare_audit_rows(
         skipped_configured_ready_to_assign_payee_id=skipped[
             "configured_ready_to_assign_payee_id"
         ],
+        manual_entries=0,
         accountant_rows=0,
         skipped_invalid_squashes=0,
         receipt_matching=ReceiptMatchingSummary(
@@ -760,7 +766,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--apply",
         action="store_true",
-        help="Rebuild the Audit tab in Google Sheets after the YNAB preflight.",
+        help="Rebuild sync-owned tabs and initialize missing human-owned tabs.",
     )
 
 
@@ -773,13 +779,15 @@ def run(
     annotations_reader: AnnotationReader | None = None,
     tenancy_reader: TenancyReader | None = None,
     tenancies_sheet_initializer: TenanciesSheetInitializer | None = None,
+    manual_entries_reader: ManualEntriesReader | None = None,
+    manual_entries_sheet_initializer: ManualEntriesSheetInitializer | None = None,
     receipt_associations_sheet_initializer: ReceiptAssociationsSheetInitializer
     | None = None,
     receipt_association_reader: ReceiptAssociationReader | None = None,
     drive_file_lister: DriveFileLister = list_files_in_folder_tree,
     sheet_values_writer: SheetValuesWriter | None = None,
 ) -> int:
-    """Preview or rebuild the Audit, Annotations, and Accountant View tabs."""
+    """Preview or rebuild sync tabs, including Manual Entries in Accountant View."""
     settings: AppConfig = args.settings
     client = client_factory(load_access_token(settings.ynab_access_token_path))
     categories = client.fetch_categories(settings.ynab_budget_id)
@@ -791,6 +799,10 @@ def run(
     read_tenancies = tenancy_reader or read_tenancies_sheet
     tenancies = read_tenancies(
         sheets_service, settings.spreadsheet_id, TENANCIES_SHEET_NAME
+    )
+    read_manual_entries = manual_entries_reader or read_manual_entries_sheet
+    manual_entries = read_manual_entries(
+        sheets_service, settings.spreadsheet_id, MANUAL_ENTRIES_SHEET_NAME
     )
     read_receipt_associations = (
         receipt_association_reader or read_receipt_associations_sheet
@@ -837,13 +849,15 @@ def run(
     preview_accountant_rows, squash_issues = prepare_accountant_rows(
         audit_rows, active_tags
     )
+    accountant_rows = merge_accountant_rows(preview_accountant_rows, manual_entries)
     report = replace(
         preparation.report,
         audit_rows=len(audit_rows),
         skipped_receipt_association_ignored=len(
             association_exclusion_preparation.ignored_source_ids
         ),
-        accountant_rows=len(preview_accountant_rows),
+        manual_entries=len(manual_entries),
+        accountant_rows=len(accountant_rows),
         skipped_invalid_squashes=len(squash_issues),
         receipt_matching=receipt_link_preparation.summary,
         validation_issues=(
@@ -865,17 +879,25 @@ def run(
     if not getattr(args, "apply", False):
         writer(
             f"Would rebuild {AUDIT_SHEET_NAME!r} with {report.audit_rows} Audit rows, "
-            f"initialize {TENANCIES_SHEET_NAME!r} and "
+            f"initialize {TENANCIES_SHEET_NAME!r}, {MANUAL_ENTRIES_SHEET_NAME!r}, "
+            "and "
             f"{RECEIPT_ASSOCIATIONS_SHEET_NAME!r} if missing, refresh "
             f"{ANNOTATIONS_SHEET_NAME!r}, and rebuild "
             f"{ACCOUNTANT_VIEW_SHEET_NAME!r} with {report.accountant_rows} rows "
-            f"using {len(tenancies)} Tenancies rows. "
+            f"using {len(tenancies)} Tenancies rows and {len(manual_entries)} "
+            "Manual Entries rows. "
             "Add --apply to write them."
         )
         return 0
     initialize_tenancies = tenancies_sheet_initializer or initialize_tenancies_sheet
     tenancies_created = initialize_tenancies(
         sheets_service, settings.spreadsheet_id, TENANCIES_SHEET_NAME
+    )
+    initialize_manual_entries = (
+        manual_entries_sheet_initializer or initialize_manual_entries_sheet
+    )
+    manual_entries_created = initialize_manual_entries(
+        sheets_service, settings.spreadsheet_id, MANUAL_ENTRIES_SHEET_NAME
     )
     initialize_receipt_associations = (
         receipt_associations_sheet_initializer
@@ -884,7 +906,6 @@ def run(
     receipt_associations_created = initialize_receipt_associations(
         sheets_service, settings.spreadsheet_id, RECEIPT_ASSOCIATIONS_SHEET_NAME
     )
-    accountant_rows, _ = prepare_accountant_rows(audit_rows, active_tags)
     write_audit_sheet = audit_sheet_writer or rebuild_audit_sheet
     write_audit_sheet(
         sheets_service,
@@ -914,6 +935,11 @@ def run(
         writer(
             f"Created empty {TENANCIES_SHEET_NAME!r} tab. Add tenancy rows and "
             "run sync again to include tenant inflows."
+        )
+    if manual_entries_created:
+        writer(
+            f"Created empty {MANUAL_ENTRIES_SHEET_NAME!r} tab. Add non-YNAB "
+            "entries there and run sync again to include them in Accountant View."
         )
     if receipt_associations_created:
         writer(
@@ -949,6 +975,7 @@ def _write_report(report: SyncReport, writer: Writer) -> None:
         "Skipped configured Ready-to-Assign payee IDs: "
         f"{report.skipped_configured_ready_to_assign_payee_id}"
     )
+    writer(f"Manual Entries rows: {report.manual_entries}")
     writer(f"Accountant View rows: {report.accountant_rows}")
     writer(f"Skipped invalid squashes: {report.skipped_invalid_squashes}")
     receipt_matching = report.receipt_matching
@@ -1265,6 +1292,19 @@ def prepare_accountant_rows(
     )
 
 
+def merge_accountant_rows(
+    ynab_rows: Sequence[AccountantRow], manual_entries: Sequence[AccountantRow]
+) -> tuple[AccountantRow, ...]:
+    """Combine YNAB-derived and human-maintained rows in view date order."""
+    return tuple(
+        sorted(
+            (*ynab_rows, *manual_entries),
+            key=lambda accountant_row: accountant_row.transaction_date,
+            reverse=True,
+        )
+    )
+
+
 def annotation_sheet_values(rows: Sequence[Annotation]) -> list[list[str]]:
     """Return Google Sheets cell values for the preserved Annotations tab."""
     return [list(ANNOTATIONS_HEADERS)] + [
@@ -1329,6 +1369,11 @@ def _row_text(row: list[Any], column_index: int) -> str:
         return ""
     value = row[column_index]
     return value if isinstance(value, str) else ""
+
+
+def _row_value(row: list[Any], column_index: int) -> Any:
+    """Return one Sheets cell value, using an empty string when absent."""
+    return row[column_index] if column_index < len(row) else ""
 
 
 def rebuild_audit_sheet(
@@ -1413,10 +1458,10 @@ def read_tenancies_sheet(
             continue
         payee = _row_text(row, 0)
         unit = _normalize_tenancy_unit(row, row_number, sheet_name)
-        start_date = _parse_tenancy_date(_row_text(row, 2), sheet_name, row_number)
+        start_date = _parse_iso_date(_row_text(row, 2), sheet_name, row_number)
         end_date_text = _row_text(row, 3)
         end_date = (
-            _parse_tenancy_date(end_date_text, sheet_name, row_number)
+            _parse_iso_date(end_date_text, sheet_name, row_number)
             if end_date_text
             else None
         )
@@ -1430,6 +1475,60 @@ def read_tenancies_sheet(
 
     _validate_tenancy_ranges(tenancies, sheet_name)
     return tuple(tenancies)
+
+
+def read_manual_entries_sheet(
+    service: Any, spreadsheet_id: str, sheet_name: str
+) -> tuple[AccountantRow, ...]:
+    """Read human-maintained rows that supplement the Accountant View."""
+    if sheet_name not in _sheet_names(service, spreadsheet_id):
+        return ()
+    response = service.spreadsheets().values().get(
+        spreadsheetId=spreadsheet_id,
+        range=f"'{sheet_name}'!A:I",
+        majorDimension="ROWS",
+        valueRenderOption="UNFORMATTED_VALUE",
+        dateTimeRenderOption="FORMATTED_STRING",
+    ).execute()
+    values = response.get("values", [])
+    if not values:
+        return ()
+    if values[0] != list(MANUAL_ENTRIES_HEADERS):
+        raise ValueError(
+            f"{sheet_name!r} must begin with these headers: "
+            f"{', '.join(MANUAL_ENTRIES_HEADERS)}."
+        )
+
+    entries: list[AccountantRow] = []
+    for row_number, row in enumerate(values[1:], start=2):
+        if not isinstance(row, list):
+            raise TypeError(f"{sheet_name!r} row {row_number} is not valid.")
+        if all(_row_value(row, index) in ("", None) for index in range(9)):
+            continue
+        entries.append(
+            AccountantRow(
+                transaction_date=_parse_iso_date(
+                    _row_text(row, 0), sheet_name, row_number
+                ),
+                unit=_normalize_unit(_row_value(row, 1), sheet_name, row_number),
+                payee=_required_manual_entry_text(row, 2, "Payee", sheet_name, row_number),
+                type_1=_required_manual_entry_text(
+                    row, 3, "Type 1", sheet_name, row_number
+                ),
+                type_2=_row_text(row, 4),
+                tag=_row_text(row, 5),
+                amount=_parse_manual_entry_amount(
+                    _row_value(row, 6), sheet_name, row_number
+                ),
+                receipt_urls=tuple(
+                    receipt_url.strip()
+                    for receipt_url in _row_text(row, 7).splitlines()
+                    if receipt_url.strip()
+                ),
+                memo=_row_text(row, 8),
+            )
+        )
+    return tuple(entries)
 
 
 def read_receipt_associations_sheet(
@@ -1513,7 +1612,11 @@ def read_receipt_associations_sheet(
 
 def _normalize_tenancy_unit(row: list[Any], row_number: int, sheet_name: str) -> str:
     """Return one canonical tenancy unit from a forgiving Sheets cell value."""
-    value = row[1] if len(row) > 1 else ""
+    return _normalize_unit(_row_value(row, 1), sheet_name, row_number)
+
+
+def _normalize_unit(value: Any, sheet_name: str, row_number: int) -> str:
+    """Return one canonical Accountant View unit from a Sheets cell value."""
     if isinstance(value, bool):
         value = ""
     if isinstance(value, int):
@@ -1537,8 +1640,41 @@ def _normalize_tenancy_unit(row: list[Any], row_number: int, sheet_name: str) ->
     )
 
 
-def _parse_tenancy_date(value: str, sheet_name: str, row_number: int) -> date:
-    """Parse one required ISO 8601 tenancy date."""
+def _required_manual_entry_text(
+    row: list[Any],
+    column_index: int,
+    column_name: str,
+    sheet_name: str,
+    row_number: int,
+) -> str:
+    """Return one required Manual Entries text cell."""
+    value = _row_text(row, column_index).strip()
+    if value:
+        return value
+    raise ValueError(
+        f"{sheet_name!r} row {row_number} has no {column_name}."
+    )
+
+
+def _parse_manual_entry_amount(value: Any, sheet_name: str, row_number: int) -> Decimal:
+    """Parse one required finite Manual Entries amount."""
+    if isinstance(value, bool):
+        value = ""
+    try:
+        amount = Decimal(str(value))
+    except (InvalidOperation, ValueError) as error:
+        raise ValueError(
+            f"{sheet_name!r} row {row_number} has invalid Amount {value!r}."
+        ) from error
+    if not amount.is_finite():
+        raise ValueError(
+            f"{sheet_name!r} row {row_number} has invalid Amount {value!r}."
+        )
+    return amount
+
+
+def _parse_iso_date(value: str, sheet_name: str, row_number: int) -> date:
+    """Parse one required ISO 8601 date from a human-owned tab."""
     try:
         return date.fromisoformat(value)
     except ValueError as error:
@@ -1586,6 +1722,15 @@ def initialize_tenancies_sheet(
     """Create a blank human-owned Tenancies tab only when it is missing."""
     return _initialize_human_sheet(
         service, spreadsheet_id, sheet_name, TENANCIES_HEADERS
+    )
+
+
+def initialize_manual_entries_sheet(
+    service: Any, spreadsheet_id: str, sheet_name: str
+) -> bool:
+    """Create a blank human-owned Manual Entries tab when it is missing."""
+    return _initialize_human_sheet(
+        service, spreadsheet_id, sheet_name, MANUAL_ENTRIES_HEADERS
     )
 
 

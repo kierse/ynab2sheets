@@ -213,6 +213,21 @@ Status` of `Needs tenancy mapping`; it is reported and excluded from Accountant
 View rather than guessed. Its Audit row uses `Income` for Type 1, a blank Type
 2, the tenant's original payee, and the YNAB memo unchanged.
 
+`Manual Entries` is another human-owned tab. It has the same columns as
+`Accountant View` and is for adjustments that have no YNAB transaction, such
+as rent or hydro you have decided will not be collected:
+
+| Date | Unit | Payee | Type 1 | Type 2 | Tag | Amount | Receipt URLs | Comments |
+| --- | --- | --- | --- | --- | --- | ---: | --- | --- |
+| 2026-10-01 | 1 | Joe Blow | Income | Unpaid Rent |  | -500.00 |  | October rent written off |
+
+`Date`, `Unit`, `Payee`, `Type 1`, and `Amount` are required. Dates must use
+`YYYY-MM-DD`; units use `Main` or `1` through `4`; Amount is signed, just as it
+is in Accountant View. Enter a negative amount to offset income. `Type 2`,
+Tag, Receipt URLs, and Comments are optional. Receipt URLs may be separated by
+new lines. The tab is read and validated on every sync, including a dry run;
+an applied sync creates it with headers when missing but never modifies it.
+
 Add `--apply` to create or fully rebuild three tool-owned tabs:
 
 - `Audit` contains only raw YNAB-derived data and is intentionally replaced on
@@ -232,17 +247,19 @@ Add `--apply` to create or fully rebuild three tool-owned tabs:
   must resolve to one common tag; use a parent tag or remove its squash flag
   when individual child tags differ. Do not add other data to this tool-owned
   tab.
-- `Accountant View` is rebuilt from Audit and active annotations. It follows
-  the ledger's clean layout—date, unit, payee, types, tag, amount, and YNAB
-  memo—without raw IDs or Audit-row links. It also includes generated receipt
-  URLs. Its Amount is signed as it is in YNAB. Rows are sorted newest-first;
-  rows sharing a date retain their YNAB order.
+- `Accountant View` is rebuilt from Audit, active annotations, and Manual
+  Entries. It follows the ledger's clean layout—date, unit, payee, types, tag,
+  amount, and YNAB memo—without raw IDs or Audit-row links. It also includes
+  generated receipt URLs. Its Amount is signed as it is in YNAB. Rows are
+  sorted newest-first; rows sharing a date retain their YNAB order, followed by
+  Manual Entries for that date.
 
-An applied sync also creates the human-owned `Receipt Associations` tab if it
-is missing. It has `YNAB Source ID`, `Receipt URL`, and `Receipt Status`
-columns; add one row for each relationship. The same receipt URL may appear in
-multiple rows and a transaction may appear in multiple rows. To record that a
-source transaction needs no receipt, leave `Receipt URL` blank and enter `No
+An applied sync also creates the human-owned `Manual Entries` and `Receipt
+Associations` tabs if they are missing. `Receipt Associations` has `YNAB Source
+ID`, `Receipt URL`, and `Receipt Status` columns; add one row for each
+relationship. The same receipt URL may appear in multiple rows and a
+transaction may appear in multiple rows. To record that a source transaction
+needs no receipt, leave `Receipt URL` blank and enter `No
 receipt` in `Receipt Status`; the transaction remains in both ledger views but
 is excluded from receipt-matching diagnostics. To omit a source transaction
 entirely, leave `Receipt URL` blank and enter `Ignored`. This removes it from

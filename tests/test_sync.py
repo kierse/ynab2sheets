@@ -18,9 +18,11 @@ from ynab2sheets.sync import (
     ANNOTATIONS_HEADERS,
     AUDIT_HEADERS,
     IGNORED_RECEIPT_STATUS,
+    MANUAL_ENTRIES_HEADERS,
     NO_RECEIPT_STATUS,
     RECEIPT_ASSOCIATIONS_HEADERS,
     TENANCIES_HEADERS,
+    AccountantRow,
     Annotation,
     AuditRow,
     ConfiguredExclusion,
@@ -32,11 +34,14 @@ from ynab2sheets.sync import (
     apply_receipt_urls,
     audit_sheet_values,
     build_annotations,
+    initialize_manual_entries_sheet,
     initialize_receipt_associations_sheet,
     initialize_tenancies_sheet,
+    merge_accountant_rows,
     prepare_accountant_rows,
     prepare_audit_rows,
     read_annotations_sheet,
+    read_manual_entries_sheet,
     read_receipt_associations_sheet,
     read_tenancies_sheet,
     rebuild_audit_sheet,
@@ -475,6 +480,7 @@ def test_run_preflight_excludes_ignored_association_without_sheet_changes(
         tenancy_reader=lambda service, spreadsheet, sheet: _read_tenancies(
             service, spreadsheet, sheet, tenancy_reads
         ),
+        manual_entries_reader=lambda _service, _spreadsheet, _sheet: (),
         annotations_reader=lambda _service, _spreadsheet, _sheet: {},
         receipt_association_reader=lambda _service, _spreadsheet, _sheet: (
             ReceiptAssociation("transaction", "", IGNORED_RECEIPT_STATUS),
@@ -490,9 +496,11 @@ def test_run_preflight_excludes_ignored_association_without_sheet_changes(
     assert "Receipt matching:" in messages
     assert "Automatic receipt matches: 0 (0 split; 0 source rows linked)" in messages
     assert messages[-1] == (
-        "Would rebuild 'Audit' with 0 Audit rows, initialize 'Tenancies' and "
-        "'Receipt Associations' if missing, refresh 'Annotations', and rebuild "
-        "'Accountant View' with 0 rows using 0 Tenancies rows. "
+        "Would rebuild 'Audit' with 0 Audit rows, initialize 'Tenancies', "
+        "'Manual Entries', and 'Receipt Associations' if missing, refresh "
+        "'Annotations', and rebuild "
+        "'Accountant View' with 0 rows using 0 Tenancies rows and 0 Manual "
+        "Entries rows. "
         "Add --apply to write them."
     )
 
@@ -528,6 +536,7 @@ def test_run_logs_configured_exclusions_when_verbose(
         client_factory=lambda token: _fake_client(token, FakeClient()),
         google_services_factory=lambda _credentials, _token: (object(), object()),
         tenancy_reader=lambda _service, _spreadsheet, _sheet: (),
+        manual_entries_reader=lambda _service, _spreadsheet, _sheet: (),
         annotations_reader=lambda _service, _spreadsheet, _sheet: {},
         receipt_association_reader=lambda _service, _spreadsheet, _sheet: (),
         drive_file_lister=lambda _service, _folder: {},
@@ -549,9 +558,22 @@ def test_run_apply_rebuilds_all_sync_tabs(tmp_path: Path) -> None:
     audit_calls: list[tuple[Any, str, str, tuple[Any, ...]]] = []
     annotation_reads: list[tuple[Any, str, str]] = []
     tenancy_reads: list[tuple[Any, str, str]] = []
+    manual_entry_reads: list[tuple[Any, str, str]] = []
     tenancy_initializations: list[tuple[Any, str, str]] = []
+    manual_entry_initializations: list[tuple[Any, str, str]] = []
     receipt_associations_initializations: list[tuple[Any, str, str]] = []
     sheet_value_writes: list[tuple[Any, str, str, tuple[tuple[Any, ...], ...]]] = []
+    manual_entry = AccountantRow(
+        transaction_date=date(2026, 10, 1),
+        unit="1",
+        payee="Joe Blow",
+        type_1="Income",
+        type_2="Unpaid Rent",
+        tag="",
+        amount=Decimal(-500),
+        receipt_urls=(),
+        memo="October rent written off",
+    )
 
     class FakeClient:
         def fetch_categories(self, plan_id: str) -> dict[str, CategoryInfo]:
@@ -588,8 +610,14 @@ def test_run_apply_rebuilds_all_sync_tabs(tmp_path: Path) -> None:
         tenancy_reader=lambda service, spreadsheet, sheet: _read_tenancies(
             service, spreadsheet, sheet, tenancy_reads
         ),
+        manual_entries_reader=lambda service, spreadsheet, sheet: _read_manual_entries(
+            service, spreadsheet, sheet, manual_entry_reads, (manual_entry,)
+        ),
         tenancies_sheet_initializer=lambda service, spreadsheet, sheet: _initialize_tenancies(
             service, spreadsheet, sheet, tenancy_initializations
+        ),
+        manual_entries_sheet_initializer=lambda service, spreadsheet, sheet: _initialize_manual_entries(
+            service, spreadsheet, sheet, manual_entry_initializations
         ),
         receipt_associations_sheet_initializer=lambda service, spreadsheet, sheet: _initialize_receipt_associations(
             service, spreadsheet, sheet, receipt_associations_initializations
@@ -606,7 +634,11 @@ def test_run_apply_rebuilds_all_sync_tabs(tmp_path: Path) -> None:
     assert audit_calls[0][:3] == (sheets_service, "spreadsheet-id", "Audit")
     assert audit_calls[0][3][0].source_id == "transaction"
     assert tenancy_reads == [(sheets_service, "spreadsheet-id", "Tenancies")]
+    assert manual_entry_reads == [(sheets_service, "spreadsheet-id", "Manual Entries")]
     assert tenancy_initializations == [(sheets_service, "spreadsheet-id", "Tenancies")]
+    assert manual_entry_initializations == [
+        (sheets_service, "spreadsheet-id", "Manual Entries")
+    ]
     assert receipt_associations_initializations == [
         (sheets_service, "spreadsheet-id", "Receipt Associations")
     ]
@@ -628,6 +660,17 @@ def test_run_apply_rebuilds_all_sync_tabs(tmp_path: Path) -> None:
             (
                 tuple(ACCOUNTANT_VIEW_HEADERS),
                 (
+                    "2026-10-01",
+                    "1",
+                    "Joe Blow",
+                    "Income",
+                    "Unpaid Rent",
+                    "",
+                    -500.0,
+                    "",
+                    "October rent written off",
+                ),
+                (
                     "2026-09-22",
                     "Main",
                     "Test Payee",
@@ -643,7 +686,7 @@ def test_run_apply_rebuilds_all_sync_tabs(tmp_path: Path) -> None:
     ]
     assert messages[-1] == (
         "Rebuilt 'Audit' with 1 Audit rows, 'Annotations' with 1 rows, and "
-        "'Accountant View' with 1 rows."
+        "'Accountant View' with 2 rows."
     )
 
 
@@ -1024,6 +1067,88 @@ def test_read_annotations_sheet_accepts_legacy_parent_id_header() -> None:
     }
 
 
+def test_read_manual_entries_sheet_reads_valid_rows() -> None:
+    service = _FakeSheetsService(
+        existing_sheet_names=["Manual Entries"],
+        manual_entry_values=[
+            list(MANUAL_ENTRIES_HEADERS),
+            [
+                "2026-10-01",
+                1,
+                "Joe Blow",
+                "Income",
+                "Unpaid Rent",
+                "2026 unit 01 reno",
+                -500,
+                "https://example.test/notice\nhttps://example.test/ledger",
+                "October rent written off",
+            ],
+        ],
+    )
+
+    entries = read_manual_entries_sheet(service, "spreadsheet-id", "Manual Entries")
+
+    assert entries == (
+        AccountantRow(
+            transaction_date=date(2026, 10, 1),
+            unit="1",
+            payee="Joe Blow",
+            type_1="Income",
+            type_2="Unpaid Rent",
+            tag="2026 unit 01 reno",
+            amount=Decimal(-500),
+            receipt_urls=(
+                "https://example.test/notice",
+                "https://example.test/ledger",
+            ),
+            memo="October rent written off",
+        ),
+    )
+    assert service.value_get_requests == [
+        {
+            "spreadsheetId": "spreadsheet-id",
+            "range": "'Manual Entries'!A:I",
+            "majorDimension": "ROWS",
+            "valueRenderOption": "UNFORMATTED_VALUE",
+            "dateTimeRenderOption": "FORMATTED_STRING",
+        }
+    ]
+
+
+def test_read_manual_entries_sheet_requires_date_unit_payee_type_and_amount() -> None:
+    service = _FakeSheetsService(
+        existing_sheet_names=["Manual Entries"],
+        manual_entry_values=[
+            list(MANUAL_ENTRIES_HEADERS),
+            ["2026-10-01", "1", "", "Income", "Unpaid Rent", "", -500],
+        ],
+    )
+
+    with pytest.raises(ValueError, match="row 2 has no Payee"):
+        read_manual_entries_sheet(service, "spreadsheet-id", "Manual Entries")
+
+
+def test_merge_accountant_rows_includes_manual_entries_in_date_order() -> None:
+    ynab_row = AccountantRow(
+        date(2026, 9, 1), "1", "Joe Blow", "Income", "Rent", "", Decimal(1000), (), ""
+    )
+    manual_entry = AccountantRow(
+        date(2026, 10, 1),
+        "1",
+        "Joe Blow",
+        "Income",
+        "Unpaid Rent",
+        "",
+        Decimal(-500),
+        (),
+        "October rent written off",
+    )
+
+    rows = merge_accountant_rows((ynab_row,), (manual_entry,))
+
+    assert rows == (manual_entry, ynab_row)
+
+
 def test_read_tenancies_sheet_reads_historical_records() -> None:
     service = _FakeSheetsService(
         existing_sheet_names=["Tenancies"],
@@ -1139,6 +1264,49 @@ def test_initialize_tenancies_sheet_leaves_existing_human_data_untouched() -> No
     service = _FakeSheetsService(existing_sheet_names=["Tenancies"])
 
     created = initialize_tenancies_sheet(service, "spreadsheet-id", "Tenancies")
+
+    assert created is False
+    assert service.batch_update_requests == []
+    assert service.clear_requests == []
+    assert service.update_requests == []
+
+
+def test_initialize_manual_entries_sheet_creates_headers_only_when_missing() -> None:
+    service = _FakeSheetsService(existing_sheet_names=[])
+
+    created = initialize_manual_entries_sheet(
+        service, "spreadsheet-id", "Manual Entries"
+    )
+
+    assert created is True
+    assert service.clear_requests == []
+    assert service.batch_update_requests == [
+        {
+            "spreadsheetId": "spreadsheet-id",
+            "body": {
+                "requests": [{"addSheet": {"properties": {"title": "Manual Entries"}}}]
+            },
+        }
+    ]
+    assert service.update_requests == [
+        {
+            "spreadsheetId": "spreadsheet-id",
+            "range": "'Manual Entries'!A1",
+            "valueInputOption": "RAW",
+            "body": {
+                "majorDimension": "ROWS",
+                "values": [list(MANUAL_ENTRIES_HEADERS)],
+            },
+        }
+    ]
+
+
+def test_initialize_manual_entries_sheet_leaves_existing_human_data_untouched() -> None:
+    service = _FakeSheetsService(existing_sheet_names=["Manual Entries"])
+
+    created = initialize_manual_entries_sheet(
+        service, "spreadsheet-id", "Manual Entries"
+    )
 
     assert created is False
     assert service.batch_update_requests == []
@@ -1423,6 +1591,17 @@ def _read_annotations(
     }
 
 
+def _read_manual_entries(
+    service: Any,
+    spreadsheet_id: str,
+    sheet_name: str,
+    calls: list[tuple[Any, str, str]],
+    entries: Sequence[AccountantRow] = (),
+) -> Sequence[AccountantRow]:
+    calls.append((service, spreadsheet_id, sheet_name))
+    return entries
+
+
 def _read_tenancies(
     service: Any,
     spreadsheet_id: str,
@@ -1434,6 +1613,16 @@ def _read_tenancies(
 
 
 def _initialize_tenancies(
+    service: Any,
+    spreadsheet_id: str,
+    sheet_name: str,
+    calls: list[tuple[Any, str, str]],
+) -> bool:
+    calls.append((service, spreadsheet_id, sheet_name))
+    return False
+
+
+def _initialize_manual_entries(
     service: Any,
     spreadsheet_id: str,
     sheet_name: str,
@@ -1479,11 +1668,13 @@ class _FakeSheetsService:
         existing_sheet_names: list[str],
         annotation_values: list[list[str]] | None = None,
         tenancy_values: list[list[str]] | None = None,
+        manual_entry_values: list[list[Any]] | None = None,
         receipt_association_values: list[list[str]] | None = None,
     ):
         self._existing_sheet_names = existing_sheet_names
         self._annotation_values = annotation_values or []
         self._tenancy_values = tenancy_values or []
+        self._manual_entry_values = manual_entry_values or []
         self._receipt_association_values = receipt_association_values or []
         self.get_requests: list[Mapping[str, Any]] = []
         self.value_get_requests: list[Mapping[str, Any]] = []
@@ -1499,6 +1690,8 @@ class _FakeSheetsService:
             self.value_get_requests.append(kwargs)
             if kwargs["range"].endswith("!A:D"):
                 values = self._tenancy_values
+            elif kwargs["range"].endswith("'Manual Entries'!A:I"):
+                values = self._manual_entry_values
             elif kwargs["range"].endswith("'Receipt Associations'!A:C"):
                 values = self._receipt_association_values
             else:
