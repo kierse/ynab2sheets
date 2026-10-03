@@ -645,11 +645,12 @@ def test_run_apply_rebuilds_all_sync_tabs(tmp_path: Path) -> None:
     )
 
 
-def test_build_annotations_preserves_tags_and_marks_removed_rows_orphaned() -> None:
+def test_build_annotations_preserves_tags_and_only_keeps_tagged_orphans() -> None:
     audit_rows = (_audit_row("current"), _audit_row("new"))
     existing_annotations = {
         "current": Annotation("current", "2026 unit 01 reno", "active"),
         "removed": Annotation("removed", "old project", "active"),
+        "untagged-removed": Annotation("untagged-removed", "", "active"),
     }
 
     annotations = build_annotations(audit_rows, existing_annotations)

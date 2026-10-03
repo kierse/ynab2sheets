@@ -1159,7 +1159,7 @@ def build_annotations(
     audit_rows: Sequence[AuditRow],
     existing_annotations: Mapping[str, Annotation],
 ) -> tuple[Annotation, ...]:
-    """Preserve tags for current YNAB parents and retain old rows as orphaned."""
+    """Preserve current tags and retain tagged, removed rows as orphaned."""
     active_parent_ids = tuple(
         dict.fromkeys(row.parent_transaction_id for row in audit_rows)
     )
@@ -1181,7 +1181,10 @@ def build_annotations(
             status="orphaned",
         )
         for annotation in existing_annotations.values()
-        if annotation.parent_transaction_id not in active_parent_id_set
+        if (
+            annotation.parent_transaction_id not in active_parent_id_set
+            and annotation.tag.strip()
+        )
     )
     return tuple(annotations)
 

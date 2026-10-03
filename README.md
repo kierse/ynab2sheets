@@ -223,8 +223,10 @@ Add `--apply` to create or fully rebuild three tool-owned tabs:
   generated from automatic matches and Receipt Associations.
 - `Annotations` preserves a manually maintained `Tag` for every YNAB parent
   transaction ID. Its `Status` is managed by the tool: active transactions are
-  `active`, while removed YNAB transactions remain as `orphaned` rows so their
-  tags are never silently lost. Do not add other data to this tool-owned tab.
+  `active`, while removed transactions with a nonblank tag remain as
+  `orphaned` rows so their tags are never silently lost. Untagged orphaned rows
+  are removed on the next applied sync. Do not add other data to this
+  tool-owned tab.
 - `Accountant View` is rebuilt from Audit and active annotations. It follows
   the ledger's clean layout—date, unit, payee, types, tag, amount, and YNAB
   memo—without raw IDs or Audit-row links. It also includes generated receipt
