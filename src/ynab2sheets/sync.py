@@ -59,6 +59,7 @@ MANUAL_ENTRIES_SHEET_NAME = "Manual Entries"
 RECEIPT_ASSOCIATIONS_SHEET_NAME = "Receipt Associations"
 ACCOUNTANT_VIEW_STATUS_INCLUDED = "Included"
 ACCOUNTANT_VIEW_STATUS_NEEDS_TENANCY = "Needs tenancy mapping"
+ACCOUNTANT_VIEW_STATUS_IGNORED = "Ignored"
 AUDIT_HEADERS = (
     "YNAB Source ID",
     "YNAB Parent Transaction ID",
@@ -167,7 +168,7 @@ class ReceiptAssociation:
 
     @property
     def is_ignored(self) -> bool:
-        """Whether this source transaction must be omitted from the ledger."""
+        """Whether this source transaction must be omitted from Accountant View."""
         return self.receipt_status == IGNORED_RECEIPT_STATUS
 
 
@@ -238,7 +239,7 @@ class SyncReport:
     skipped_deleted: int
     skipped_unapproved: int
     skipped_uncleared: int
-    skipped_receipt_association_ignored: int
+    ignored_receipt_associations: int
     skipped_transfers: int
     skipped_non_rental: int
     skipped_uncategorized: int
@@ -363,8 +364,9 @@ def _prepare_tenancy_income_row(
     accounts: Mapping[str, AccountInfo],
     tenancies: Sequence[Tenancy],
     settings: AppConfig,
+    is_ignored: bool = False,
 ) -> tuple[AuditRow | None, str | None]:
-    """Create an Audit row for a Ready to Assign tenant payment."""
+    """Create an Audit row for a Ready to Assign transaction."""
     category_name = _text(transaction.get("category_name"))
     if not _is_ready_to_assign(transaction, settings):
         return None, None
@@ -372,7 +374,7 @@ def _prepare_tenancy_income_row(
     amount = _milliunits_to_decimal(transaction.get("amount"))
     if amount is None:
         return None, f"{transaction_id}: invalid Ready to Assign inflow amount"
-    if amount <= 0:
+    if amount <= 0 and not is_ignored:
         amount_text = f"${abs(amount):,.2f}"
         if amount < 0:
             amount_text = f"-{amount_text}"
@@ -401,7 +403,7 @@ def _prepare_tenancy_income_row(
             f"{transaction_id}: no tenancy for payee {payee!r} on "
             f"{transaction_date.isoformat()}"
         )
-        if tenancy is None
+        if tenancy is None and not is_ignored
         else None
     )
     return (
@@ -428,9 +430,13 @@ def _prepare_tenancy_income_row(
             squash_split=False,
             receipt_urls=(),
             accountant_view_status=(
-                ACCOUNTANT_VIEW_STATUS_NEEDS_TENANCY
-                if tenancy is None
-                else ACCOUNTANT_VIEW_STATUS_INCLUDED
+                ACCOUNTANT_VIEW_STATUS_IGNORED
+                if is_ignored
+                else (
+                    ACCOUNTANT_VIEW_STATUS_NEEDS_TENANCY
+                    if tenancy is None
+                    else ACCOUNTANT_VIEW_STATUS_INCLUDED
+                )
             ),
         ),
         unmatched_tenancy_issue,
@@ -456,7 +462,6 @@ def prepare_audit_rows(
         "deleted": 0,
         "unapproved": 0,
         "uncleared": 0,
-        "receipt_association_ignored": 0,
         "transfers": 0,
         "non_rental": 0,
         "uncategorized": 0,
@@ -514,9 +519,6 @@ def prepare_audit_rows(
         )
         if is_split and parent_amount is None:
             issues.append(f"{transaction_id}: invalid parent transaction amount")
-        if not is_split and transaction_id in ignored_source_id_set:
-            skipped["receipt_association_ignored"] += 1
-            continue
         if not is_split:
             ignored_payee_id = _configured_ready_to_assign_payee_id_is_ignored(
                 transaction, settings
@@ -540,6 +542,7 @@ def prepare_audit_rows(
                 accounts,
                 tenancies,
                 settings,
+                transaction_id in ignored_source_id_set,
             )
             if income_row is not None:
                 rows.append(income_row)
@@ -561,16 +564,6 @@ def prepare_audit_rows(
                 skipped["transfers"] += 1
                 continue
             source_id = required_text(entry, "id", "transaction entry")
-            if source_id in ignored_source_id_set:
-                if squash_split:
-                    raise ValueError(
-                        "Receipt Associations cannot mark a source ID Ignored in a "
-                        "squashed split: "
-                        f"{source_id} (parent {transaction_id}). Remove Ignored "
-                        "or the YNAB squash flag."
-                    )
-                skipped["receipt_association_ignored"] += 1
-                continue
             category_id = entry.get("category_id")
             if not isinstance(category_id, str) or not category_id:
                 skipped["uncategorized"] += 1
@@ -656,7 +649,11 @@ def prepare_audit_rows(
                     is_split=is_split,
                     squash_split=squash_split,
                     receipt_urls=(),
-                    accountant_view_status=ACCOUNTANT_VIEW_STATUS_INCLUDED,
+                    accountant_view_status=(
+                        ACCOUNTANT_VIEW_STATUS_IGNORED
+                        if source_id in ignored_source_id_set
+                        else ACCOUNTANT_VIEW_STATUS_INCLUDED
+                    ),
                 )
             )
 
@@ -666,9 +663,7 @@ def prepare_audit_rows(
         skipped_deleted=skipped["deleted"],
         skipped_unapproved=skipped["unapproved"],
         skipped_uncleared=skipped["uncleared"],
-        skipped_receipt_association_ignored=skipped[
-            "receipt_association_ignored"
-        ],
+        ignored_receipt_associations=0,
         skipped_transfers=skipped["transfers"],
         skipped_non_rental=skipped["non_rental"],
         skipped_uncategorized=skipped["uncategorized"],
@@ -704,7 +699,10 @@ def prepare_audit_rows(
     whole_split_ineligible_parent_ids = frozenset(
         parent_id
         for parent_id, source_ids in split_child_source_ids_by_parent.items()
-        if audit_source_ids_by_parent[parent_id] != source_ids
+        if (
+            audit_source_ids_by_parent[parent_id] != source_ids
+            or source_ids.intersection(ignored_source_id_set)
+        )
     )
     return SyncPreparation(
         audit_rows=tuple(rows),
@@ -719,7 +717,7 @@ def apply_receipt_association_exclusions(
     associations: Sequence[ReceiptAssociation],
     known_source_ids: Sequence[str] = (),
 ) -> ReceiptAssociationExclusionPreparation:
-    """Omit explicitly ignored source rows and reject partial squashed splits."""
+    """Mark ignored source rows while rejecting partial squashed splits."""
     ignored_source_ids = ignored_receipt_association_source_ids(associations)
     all_known_source_ids = {row.source_id for row in audit_rows}
     all_known_source_ids.update(known_source_ids)
@@ -741,7 +739,10 @@ def apply_receipt_association_exclusions(
     unknown_source_ids = sorted(ignored_source_ids.difference(all_known_source_ids))
     return ReceiptAssociationExclusionPreparation(
         audit_rows=tuple(
-            row for row in audit_rows if row.source_id not in known_ignored_source_ids
+            replace(row, accountant_view_status=ACCOUNTANT_VIEW_STATUS_IGNORED)
+            if row.source_id in known_ignored_source_ids
+            else row
+            for row in audit_rows
         ),
         ignored_source_ids=known_ignored_source_ids,
         validation_issues=tuple(
@@ -755,7 +756,7 @@ def apply_receipt_association_exclusions(
 def ignored_receipt_association_source_ids(
     associations: Sequence[ReceiptAssociation],
 ) -> frozenset[str]:
-    """Return source IDs that a human has excluded from the ledger."""
+    """Return source IDs a human has excluded from Accountant View."""
     return frozenset(
         association.source_id for association in associations if association.is_ignored
     )
@@ -853,7 +854,7 @@ def run(
     report = replace(
         preparation.report,
         audit_rows=len(audit_rows),
-        skipped_receipt_association_ignored=len(
+        ignored_receipt_associations=len(
             association_exclusion_preparation.ignored_source_ids
         ),
         manual_entries=len(manual_entries),
@@ -957,8 +958,8 @@ def _write_report(report: SyncReport, writer: Writer) -> None:
     writer(f"Skipped unapproved: {report.skipped_unapproved}")
     writer(f"Skipped uncleared: {report.skipped_uncleared}")
     writer(
-        "Skipped Receipt Associations Ignored: "
-        f"{report.skipped_receipt_association_ignored}"
+        "Ignored Receipt Associations: "
+        f"{report.ignored_receipt_associations}"
     )
     writer(f"Skipped transfers: {report.skipped_transfers}")
     writer(f"Skipped non-rental categories: {report.skipped_non_rental}")
@@ -1081,7 +1082,12 @@ def apply_receipt_urls(
         without_manually_associated_files,
     )
 
-    known_source_ids = {row.source_id for row in audit_rows}
+    matchable_audit_rows = tuple(
+        row
+        for row in audit_rows
+        if row.accountant_view_status != ACCOUNTANT_VIEW_STATUS_IGNORED
+    )
+    known_source_ids = {row.source_id for row in matchable_audit_rows}
     manually_associated_source_ids, manually_associated_file_ids = (
         resolved_manual_association_ids(
             associations,
@@ -1123,7 +1129,7 @@ def apply_receipt_urls(
             parent_payee=row.parent_payee,
             parent_amount=row.parent_amount,
         )
-        for row in audit_rows
+        for row in matchable_audit_rows
     )
     for year_text, folder_id in settings.receipt_folder_ids.items():
         year = int(year_text)

@@ -270,9 +270,11 @@ transaction may appear in multiple rows. To record that a source transaction
 needs no receipt, leave `Receipt URL` blank and enter `No
 receipt` in `Receipt Status`; the transaction remains in both ledger views but
 is excluded from receipt-matching diagnostics. To omit a source transaction
-entirely, leave `Receipt URL` blank and enter `Ignored`. This removes it from
-Audit, Accountant View, receipt matching, and receipt diagnostics. Sync reads
-but never changes this tab: its links are combined with automatic matches. An
+from Accountant View, leave `Receipt URL` blank and enter `Ignored`. This keeps
+the source transaction in Audit with `Accountant View Status` set to `Ignored`,
+while excluding it from Accountant View, receipt matching, and receipt
+diagnostics. Sync reads but never changes this tab: its links are combined with
+automatic matches. An
 association with an unknown source ID is reported as a validation issue. A
 receipt link or `No receipt` status is authoritative: its source row is
 excluded from automatic matching and unmatched-receipt reporting; linked Drive

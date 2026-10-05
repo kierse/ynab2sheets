@@ -13,6 +13,7 @@ import pytest
 from ynab2sheets.config import AppConfig
 from ynab2sheets.sync import (
     ACCOUNTANT_VIEW_HEADERS,
+    ACCOUNTANT_VIEW_STATUS_IGNORED,
     ACCOUNTANT_VIEW_STATUS_INCLUDED,
     ACCOUNTANT_VIEW_STATUS_NEEDS_TENANCY,
     ANNOTATIONS_HEADERS,
@@ -157,7 +158,7 @@ def test_prepare_audit_rows_accepts_a_single_type_category() -> None:
     assert preparation.report.validation_issues == ()
 
 
-def test_prepare_audit_rows_marks_split_ineligible_when_a_child_is_ignored() -> None:
+def test_prepare_audit_rows_keeps_ignored_split_child_out_of_accountant_view() -> None:
     categories = {
         "main-hydro": CategoryInfo(
             "main-hydro", "🏠 10 Irene > Main", "Utility > Hydro"
@@ -182,7 +183,13 @@ def test_prepare_audit_rows_marks_split_ineligible_when_a_child_is_ignored() -> 
         ("ignored-child",),
     )
 
-    assert [row.source_id for row in preparation.audit_rows] == ["included-child"]
+    assert [row.source_id for row in preparation.audit_rows] == [
+        "included-child",
+        "ignored-child",
+    ]
+    assert preparation.audit_rows[1].accountant_view_status == (
+        ACCOUNTANT_VIEW_STATUS_IGNORED
+    )
     assert preparation.whole_split_ineligible_parent_ids == frozenset({"split"})
 
 
@@ -382,6 +389,28 @@ def test_prepare_audit_rows_keeps_ready_to_assign_income_without_tenancy_in_audi
     )
 
 
+def test_prepare_audit_rows_keeps_ignored_zero_ready_to_assign_inflow() -> None:
+    transaction = _transaction(
+        "unmapped-rent",
+        amount=0,
+        account_id="chequing-id",
+        category_id=None,
+        category_name="Inflow: Ready to Assign",
+        payee_name="TD Bank",
+    )
+
+    preparation = prepare_audit_rows(
+        [transaction], {}, _accounts(), (), _settings(), ("unmapped-rent",)
+    )
+
+    assert len(preparation.audit_rows) == 1
+    assert preparation.audit_rows[0].accountant_view_status == (
+        ACCOUNTANT_VIEW_STATUS_IGNORED
+    )
+    assert preparation.audit_rows[0].amount == Decimal(0)
+    assert preparation.report.validation_issues == ()
+
+
 def test_prepare_audit_rows_reports_date_and_amount_for_nonpositive_inflow() -> None:
     transaction = _transaction(
         "nonpositive-inflow",
@@ -433,7 +462,7 @@ def test_sync_arguments_default_to_preview() -> None:
     assert parser.parse_args(["--apply"]).apply is True
 
 
-def test_run_preflight_excludes_ignored_association_without_sheet_changes(
+def test_run_preflight_keeps_ignored_association_in_audit_without_sheet_changes(
     tmp_path: Path,
 ) -> None:
     token_path = tmp_path / "ynab-token.txt"
@@ -491,12 +520,12 @@ def test_run_preflight_excludes_ignored_association_without_sheet_changes(
     assert result == 0
     assert google_calls == [(Path("client.json"), Path("token.json"))]
     assert tenancy_reads == [(sheets_service, "spreadsheet-id", "Tenancies")]
-    assert "Eligible Audit rows: 0" in messages
-    assert "Skipped Receipt Associations Ignored: 1" in messages
+    assert "Eligible Audit rows: 1" in messages
+    assert "Ignored Receipt Associations: 1" in messages
     assert "Receipt matching:" in messages
     assert "Automatic receipt matches: 0 (0 split; 0 source rows linked)" in messages
     assert messages[-1] == (
-        "Would rebuild 'Audit' with 0 Audit rows, initialize 'Tenancies', "
+        "Would rebuild 'Audit' with 1 Audit rows, initialize 'Tenancies', "
         "'Manual Entries', and 'Receipt Associations' if missing, refresh "
         "'Annotations', and rebuild "
         "'Accountant View' with 0 rows using 0 Tenancies rows and 0 Manual "
@@ -914,7 +943,28 @@ def test_apply_receipt_urls_respects_no_receipt_resolution() -> None:
     assert receipt_link_preparation.summary.unmatched_audit_rows == 0
 
 
-def test_apply_receipt_association_exclusions_omits_known_source_rows() -> None:
+def test_apply_receipt_urls_excludes_ignored_audit_rows_from_diagnostics() -> None:
+    audit_rows = (
+        _audit_row(
+            "ignored",
+            accountant_view_status=ACCOUNTANT_VIEW_STATUS_IGNORED,
+        ),
+    )
+
+    receipt_link_preparation = apply_receipt_urls(
+        audit_rows,
+        (),
+        _settings(),
+        object(),
+        lambda _service, _folder: {},
+    )
+
+    assert receipt_link_preparation.audit_rows == audit_rows
+    assert receipt_link_preparation.summary.unmatched_audit_rows == 0
+    assert receipt_link_preparation.summary.unusable_audit_rows == 0
+
+
+def test_apply_receipt_association_exclusions_marks_known_source_rows_ignored() -> None:
     preparation = apply_receipt_association_exclusions(
         (
             _audit_row("keep", source_id="keep-source"),
@@ -926,7 +976,16 @@ def test_apply_receipt_association_exclusions_omits_known_source_rows() -> None:
         ),
     )
 
-    assert [row.source_id for row in preparation.audit_rows] == ["keep-source"]
+    assert [row.source_id for row in preparation.audit_rows] == [
+        "keep-source",
+        "ignore-source",
+    ]
+    assert preparation.audit_rows[0].accountant_view_status == (
+        ACCOUNTANT_VIEW_STATUS_INCLUDED
+    )
+    assert preparation.audit_rows[1].accountant_view_status == (
+        ACCOUNTANT_VIEW_STATUS_IGNORED
+    )
     assert preparation.ignored_source_ids == frozenset({"ignore-source"})
     assert preparation.validation_issues == (
         "Receipt Associations has unknown YNAB source ID 'unknown-source'",
