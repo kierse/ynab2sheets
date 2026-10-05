@@ -103,7 +103,6 @@ def _settings(tmp_path: Path) -> AppConfig:
         credentials_path=Path("client.json"),
         token_path=Path("google-token.json"),
         spreadsheet_id="spreadsheet-id",
-        ledger_sheet="Ledger",
         intake_folder_id="intake-folder-id",
         receipt_folder_ids={"2026": "receipts-folder-id"},
         ynab_access_token_path=token_path,

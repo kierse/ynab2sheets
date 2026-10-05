@@ -26,7 +26,6 @@ class AppConfig:
     credentials_path: Path
     token_path: Path
     spreadsheet_id: str
-    ledger_sheet: str
     intake_folder_id: str
     receipt_folder_ids: Mapping[str, str]
     ynab_access_token_path: Path
@@ -117,7 +116,6 @@ def load_config(path: Path) -> AppConfig:
         ).expanduser(),
         token_path=Path(_required_string(google, "token_path", "google")).expanduser(),
         spreadsheet_id=_required_string(ledger, "spreadsheet_id", "ledger"),
-        ledger_sheet=_required_string(ledger, "sheet", "ledger"),
         intake_folder_id=_required_string(drive, "intake_folder_id", "drive"),
         receipt_folder_ids=folder_ids,
         receipt_match_date_window_days=_optional_nonnegative_int(

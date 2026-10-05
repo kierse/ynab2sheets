@@ -7,12 +7,14 @@ or Google credentials belong in this repository.
 
 `ynab2sheets rename` reads receipt links directly from the `Ledger` tab in a
 Google Sheet and renames the linked Google Drive files. It changes only Drive
-filenames; a Drive file's ID and existing share links remain the same.
+filenames; a Drive file's ID and existing share links remain the same. Use
+`--sheet-name` to select another tab or XLSX worksheet.
 
-It uses the current ledger columns: `A` date, `C` payee, `H` amount, `J`
-comments/memo, and `K` Drive receipt link. One linked file used by multiple
-same-date/same-payee rows is renamed once, using their summed amount. This
-makes existing split receipts safe to process.
+It uses the current ledger columns: `A` date, `C` payee, `H` amount, and `K`
+Drive receipt link. Override any of them with `--date-column`,
+`--payee-column`, `--amount-column`, or `--receipt-link-column`. One linked
+file used by multiple same-date/same-payee rows is renamed once, using their
+summed amount. This makes existing split receipts safe to process.
 
 New names preserve the existing human-entered filename description and update
 only the leading date, payee, and amount:
@@ -59,6 +61,12 @@ add `--apply`:
 
 ```sh
 ynab2sheets rename --year 2026 --apply
+```
+
+For example, select an alternate tab with:
+
+```sh
+ynab2sheets rename --year 2026 --sheet-name "2026 Ledger"
 ```
 
 An XLSX export remains available as a fallback via `--file "/path/to/Ledger.xlsx"`.

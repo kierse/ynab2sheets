@@ -8,7 +8,6 @@ token_path = "/path/to/ynab2sheets-token.json"
 
 [ledger]
 spreadsheet_id = "your-google-spreadsheet-id"
-sheet = "Ledger"
 
 [drive]
 intake_folder_id = "your-awaiting-import-folder-id"

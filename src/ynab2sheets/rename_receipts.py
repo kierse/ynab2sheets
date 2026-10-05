@@ -34,6 +34,8 @@ MAX_RETRY_DELAY_SECONDS = 8
 MAX_DRIVE_BATCH_REQUESTS = 100
 FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
 DRIVE_FILE_ID_PATTERN = re.compile(r"/d/([A-Za-z0-9_-]+)")
+COLUMN_NAME_PATTERN = re.compile(r"^[A-Za-z]+$")
+SLASH_DATE_PATTERN = re.compile(r"^(\d{4})/(\d{2})/(\d{2})$")
 INVALID_FILENAME_CHARACTERS = re.compile(r'[\\/:*?"<>|]+')
 WHITESPACE = re.compile(r"\s+")
 LEADING_DATE_PATTERN = re.compile(
@@ -62,6 +64,27 @@ class LedgerRow:
     amount: float
     memo: str
     drive_file_id: str
+
+
+@dataclass(frozen=True)
+class LedgerColumns:
+    """The input columns used to build a receipt rename from one ledger row."""
+
+    date: str
+    payee: str
+    amount: str
+    receipt_link: str
+
+    @property
+    def last_column(self) -> str:
+        """Return the rightmost required input column."""
+        return max(
+            (self.date, self.payee, self.amount, self.receipt_link),
+            key=_column_number,
+        )
+
+
+DEFAULT_LEDGER_COLUMNS = LedgerColumns("A", "C", "H", "K")
 
 
 @dataclass(frozen=True)
@@ -140,6 +163,27 @@ def excel_serial_to_date(value: str) -> date:
     return date(1899, 12, 30) + timedelta(days=float(value))
 
 
+def parse_ledger_date(value: str) -> date:
+    """Parse a ledger date stored as an Excel serial or supported text format."""
+    text = value.strip()
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        pass
+    if slash_date := SLASH_DATE_PATTERN.fullmatch(text):
+        try:
+            return date(*(int(part) for part in slash_date.groups()))
+        except ValueError:
+            pass
+    try:
+        return excel_serial_to_date(text)
+    except ValueError as error:
+        raise ValueError(
+            f"Invalid ledger date {value!r}; use an Excel serial, YYYY-MM-DD, "
+            "or YYYY/MM/DD."
+        ) from error
+
+
 def read_xlsx_sheet(path: Path, sheet_name: str) -> list[dict[str, str]]:
     """Read stored values from an XLSX worksheet without modifying the workbook."""
     with ZipFile(path) as workbook:
@@ -199,24 +243,29 @@ def _cell_value(cell: ET.Element, shared_strings: list[str]) -> str:
     return value.text
 
 
-def ledger_rows_for_year(rows: Iterable[dict[str, str]], year: int) -> list[LedgerRow]:
+def ledger_rows_for_year(
+    rows: Iterable[dict[str, str]],
+    year: int,
+    columns: LedgerColumns = DEFAULT_LEDGER_COLUMNS,
+) -> list[LedgerRow]:
     """Select Ledger rows in a year with a valid Google Drive receipt link."""
     selected: list[LedgerRow] = []
     for row in rows:
         if row.get("_row_number") in {"1", "2"}:
             continue
-        drive_file_id = parse_drive_file_id(row.get("K", ""))
-        if not drive_file_id or not row.get("A"):
+        drive_file_id = parse_drive_file_id(row.get(columns.receipt_link, ""))
+        date_value = row.get(columns.date, "")
+        if not drive_file_id or not date_value:
             continue
-        transaction_date = excel_serial_to_date(row["A"])
+        transaction_date = parse_ledger_date(date_value)
         if transaction_date.year != year:
             continue
         selected.append(
             LedgerRow(
                 row_number=int(row["_row_number"]),
                 transaction_date=transaction_date,
-                payee=row.get("C", ""),
-                amount=float(row.get("H", "0") or 0),
+                payee=row.get(columns.payee, ""),
+                amount=float(row.get(columns.amount, "0") or 0),
                 memo=row.get("J", ""),
                 drive_file_id=drive_file_id,
             )
@@ -225,14 +274,17 @@ def ledger_rows_for_year(rows: Iterable[dict[str, str]], year: int) -> list[Ledg
 
 
 def read_google_sheet(
-    service: Resource, spreadsheet_id: str, sheet_name: str
+    service: Resource,
+    spreadsheet_id: str,
+    sheet_name: str,
+    last_column: str = DEFAULT_LEDGER_COLUMNS.receipt_link,
 ) -> list[dict[str, str]]:
-    """Read columns A:K from a Google Sheets ledger without changing it."""
+    """Read required Google Sheets columns without changing the ledger."""
     response = (
         service.spreadsheets()
         .get(
             spreadsheetId=spreadsheet_id,
-            ranges=[f"'{sheet_name}'!A:K"],
+            ranges=[f"'{sheet_name}'!A:{last_column}"],
             includeGridData=True,
             fields=(
                 "sheets(data(startRow,startColumn,"
@@ -270,6 +322,24 @@ def _column_name(index: int) -> str:
         if index == 0:
             return name
         index -= 1
+
+
+def _column_number(column_name: str) -> int:
+    """Convert an A1 column name into a one-based numeric index."""
+    number = 0
+    for character in column_name:
+        number = number * 26 + ord(character) - ord("A") + 1
+    return number
+
+
+def column_name(value: str) -> str:
+    """Normalize one command-line A1 column name or raise an argparse error."""
+    normalized = value.strip().upper()
+    if not COLUMN_NAME_PATTERN.fullmatch(normalized):
+        raise argparse.ArgumentTypeError(
+            "column names must use A1 letters, such as A or AA"
+        )
+    return normalized
 
 
 def _google_cell_value(cell: dict[str, Any]) -> str:
@@ -629,6 +699,35 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--year", type=int, required=True, help="Ledger year to process."
     )
     parser.add_argument(
+        "--sheet-name",
+        default="Ledger",
+        help="Google Sheets tab or XLSX worksheet to read (default: Ledger).",
+    )
+    parser.add_argument(
+        "--date-column",
+        type=column_name,
+        default=DEFAULT_LEDGER_COLUMNS.date,
+        help="Date column (default: A).",
+    )
+    parser.add_argument(
+        "--payee-column",
+        type=column_name,
+        default=DEFAULT_LEDGER_COLUMNS.payee,
+        help="Payee column (default: C).",
+    )
+    parser.add_argument(
+        "--amount-column",
+        type=column_name,
+        default=DEFAULT_LEDGER_COLUMNS.amount,
+        help="Amount column (default: H).",
+    )
+    parser.add_argument(
+        "--receipt-link-column",
+        type=column_name,
+        default=DEFAULT_LEDGER_COLUMNS.receipt_link,
+        help="Drive receipt-link column (default: K).",
+    )
+    parser.add_argument(
         "--apply", action="store_true", help="Actually rename Drive files."
     )
 
@@ -636,6 +735,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 def run(args: argparse.Namespace) -> int:
     """Run the receipt renaming operation with already-parsed CLI arguments."""
     settings: AppConfig = args.settings
+    columns = LedgerColumns(
+        date=args.date_column,
+        payee=args.payee_column,
+        amount=args.amount_column,
+        receipt_link=args.receipt_link_column,
+    )
     receipts_folder_id = settings.receipt_folder_id(args.year)
     if receipts_folder_id is None:
         raise ConfigError(
@@ -647,14 +752,17 @@ def run(args: argparse.Namespace) -> int:
         settings.credentials_path, settings.token_path
     )
     if args.file is None:
-        LOGGER.info("Reading ledger rows from Google Sheets tab %s.", settings.ledger_sheet)
+        LOGGER.info("Reading ledger rows from Google Sheets tab %s.", args.sheet_name)
         source_rows = read_google_sheet(
-            sheets_service, settings.spreadsheet_id, settings.ledger_sheet
+            sheets_service,
+            settings.spreadsheet_id,
+            args.sheet_name,
+            columns.last_column,
         )
     else:
-        LOGGER.info("Reading ledger rows from XLSX tab %s.", settings.ledger_sheet)
-        source_rows = read_xlsx_sheet(args.file, settings.ledger_sheet)
-    rows = ledger_rows_for_year(source_rows, args.year)
+        LOGGER.info("Reading ledger rows from XLSX tab %s.", args.sheet_name)
+        source_rows = read_xlsx_sheet(args.file, args.sheet_name)
+    rows = ledger_rows_for_year(source_rows, args.year, columns)
     plans = create_rename_plans(rows)
     LOGGER.info(
         "Found %d linked ledger rows and %d unique receipt files.",

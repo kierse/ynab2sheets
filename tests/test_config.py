@@ -15,7 +15,6 @@ token_path = "/secure/token.json"
 
 [ledger]
 spreadsheet_id = "spreadsheet-id"
-sheet = "Ledger"
 
 [drive]
 intake_folder_id = "intake-folder-id"
@@ -37,7 +36,6 @@ squash_split_flag = "blue"
     assert config.credentials_path == Path("/secure/client.json")
     assert config.token_path == Path("/secure/token.json")
     assert config.spreadsheet_id == "spreadsheet-id"
-    assert config.ledger_sheet == "Ledger"
     assert config.intake_folder_id == "intake-folder-id"
     assert config.receipt_folder_id(2026) == "receipts-folder-id"
     assert config.ynab_access_token_path == Path("/secure/ynab-token.txt")
@@ -58,7 +56,6 @@ token_path = "token.json"
 
 [ledger]
 spreadsheet_id = "spreadsheet-id"
-sheet = "Ledger"
 
 [drive]
 intake_folder_id = "intake-folder-id"
@@ -107,7 +104,6 @@ credentials_path = "client.json"
 
 [ledger]
 spreadsheet_id = "spreadsheet-id"
-sheet = "Ledger"
 
 [drive]
 intake_folder_id = "intake-folder-id"
@@ -138,7 +134,6 @@ token_path = "token.json"
 
 [ledger]
 spreadsheet_id = "spreadsheet-id"
-sheet = "Ledger"
 
 [drive]
 intake_folder_id = "intake-folder-id"

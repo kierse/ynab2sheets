@@ -6,6 +6,7 @@ import pytest
 
 from ynab2sheets.rename_receipts import (
     GOOGLE_SCOPES,
+    LedgerColumns,
     LedgerRow,
     RenamePlan,
     RenameUpdate,
@@ -15,11 +16,13 @@ from ynab2sheets.rename_receipts import (
     description_from_existing_filename,
     execute_with_retry,
     get_google_services,
+    ledger_rows_for_year,
     list_files_in_folder_tree,
     load_saved_google_credentials,
     make_receipt_prefix,
     make_renamed_filename,
     parse_drive_file_id,
+    parse_ledger_date,
     read_google_sheet,
     refresh_google_credentials,
     rename_receipts,
@@ -36,12 +39,27 @@ def test_add_arguments_parses_all_options() -> None:
             "ledger.xlsx",
             "--year",
             "2025",
+            "--sheet-name",
+            "2025 Ledger",
+            "--date-column",
+            "b",
+            "--payee-column",
+            "D",
+            "--amount-column",
+            "f",
+            "--receipt-link-column",
+            "G",
             "--apply",
         ]
     )
 
     assert args.file.name == "ledger.xlsx"
     assert args.year == 2025
+    assert args.sheet_name == "2025 Ledger"
+    assert args.date_column == "B"
+    assert args.payee_column == "D"
+    assert args.amount_column == "F"
+    assert args.receipt_link_column == "G"
     assert args.apply is True
 
 
@@ -57,6 +75,11 @@ def test_add_arguments_defaults_apply_to_false() -> None:
     )
 
     assert args.file is None
+    assert args.sheet_name == "Ledger"
+    assert args.date_column == "A"
+    assert args.payee_column == "C"
+    assert args.amount_column == "H"
+    assert args.receipt_link_column == "K"
     assert args.apply is False
 
 
@@ -105,6 +128,48 @@ def test_add_arguments_rejects_removed_spreadsheet_override() -> None:
                 "2026",
             ]
         )
+
+
+def test_add_arguments_rejects_invalid_column_name() -> None:
+    parser = argparse.ArgumentParser()
+    add_arguments(parser)
+
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--year", "2026", "--amount-column", "G2"])
+
+
+def test_ledger_rows_for_year_uses_configured_columns() -> None:
+    rows = [
+        {"_row_number": "1", "B": "date"},
+        {"_row_number": "2", "B": "header"},
+        {
+            "_row_number": "3",
+            "B": "46023",
+            "D": "Toronto Hydro",
+            "F": "93.48",
+            "G": "https://drive.google.com/file/d/file-id/view",
+        },
+    ]
+
+    ledger_rows = ledger_rows_for_year(
+        rows,
+        2026,
+        LedgerColumns(date="B", payee="D", amount="F", receipt_link="G"),
+    )
+
+    assert ledger_rows == [
+        LedgerRow(3, date(2026, 1, 1), "Toronto Hydro", 93.48, "", "file-id")
+    ]
+
+
+@pytest.mark.parametrize("value", ["46023", "2026-01-01", "2026/01/01"])
+def test_parse_ledger_date_accepts_supported_formats(value: str) -> None:
+    assert parse_ledger_date(value) == date(2026, 1, 1)
+
+
+def test_parse_ledger_date_rejects_unsupported_text() -> None:
+    with pytest.raises(ValueError, match="YYYY-MM-DD"):
+        parse_ledger_date("01/01/2026")
 
 
 def test_parse_drive_file_id() -> None:
