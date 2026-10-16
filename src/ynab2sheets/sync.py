@@ -764,6 +764,11 @@ def ignored_receipt_association_source_ids(
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     """Register options for previewing or rebuilding the Audit tab."""
+    parser.description = (
+        "Read cleared rental transactions from YNAB and prepare the Audit and "
+        "Accountant View tabs in the configured spreadsheet. It previews the "
+        "result by default and rebuilds sync-owned tabs only with --apply."
+    )
     parser.add_argument(
         "--apply",
         action="store_true",

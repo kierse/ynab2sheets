@@ -57,6 +57,11 @@ def move_to_trash(path: Path) -> None:
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     """Register the ``upload`` command's arguments with the main CLI."""
+    parser.description = (
+        "Interactively standardize local receipt filenames, then upload them to "
+        "the configured Google Drive intake folder. It previews uploads by "
+        "default and uploads files only after --apply and confirmation."
+    )
     parser.add_argument(
         "--apply", action="store_true", help="Upload files after confirmation."
     )

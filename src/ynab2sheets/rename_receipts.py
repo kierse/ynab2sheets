@@ -692,6 +692,11 @@ def rename_receipts(
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     """Register the ``rename`` command's arguments with the main CLI."""
+    parser.description = (
+        "Preview or rename receipt files linked from a Google Sheets tab or an "
+        "optional legacy XLSX worksheet. It updates only Google Drive filenames "
+        "and makes no changes unless --apply is provided."
+    )
     parser.add_argument(
         "--file", type=Path, help="Path to an XLSX workbook (legacy input)."
     )

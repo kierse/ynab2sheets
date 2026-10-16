@@ -12,7 +12,9 @@ def test_rename_is_available_as_a_subcommand(
         main(["rename", "--help"])
 
     assert exit_status.value.code == 0
-    assert "usage: ynab2sheets rename" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "usage: ynab2sheets rename" in output
+    assert "Preview or rename receipt files linked" in output
 
 
 def test_intake_is_available_as_a_subcommand(
@@ -22,7 +24,9 @@ def test_intake_is_available_as_a_subcommand(
         main(["intake", "--help"])
 
     assert exit_status.value.code == 0
-    assert "usage: ynab2sheets intake" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "usage: ynab2sheets intake" in output
+    assert "Interactively standardize receipt filenames" in output
 
 
 def test_upload_is_available_as_a_subcommand(
@@ -32,7 +36,9 @@ def test_upload_is_available_as_a_subcommand(
         main(["upload", "--help"])
 
     assert exit_status.value.code == 0
-    assert "usage: ynab2sheets upload" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "usage: ynab2sheets upload" in output
+    assert "Interactively standardize local receipt filenames" in output
 
 
 def test_verbose_is_available_at_the_top_level() -> None:
@@ -56,7 +62,9 @@ def test_sync_is_available_as_a_subcommand(
         main(["sync", "--help"])
 
     assert exit_status.value.code == 0
-    assert "usage: ynab2sheets sync" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "usage: ynab2sheets sync" in output
+    assert "Read cleared rental transactions from YNAB" in output
 
 
 def test_match_receipts_is_available_as_a_subcommand(

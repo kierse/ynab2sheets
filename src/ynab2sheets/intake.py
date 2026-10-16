@@ -253,6 +253,11 @@ def validate_intake_plans(
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     """Register the ``intake`` command's arguments with the main CLI."""
+    parser.description = (
+        "Interactively standardize receipt filenames already in the configured "
+        "Google Drive intake folder. It previews bulk renames by default and "
+        "renames files only after --apply and confirmation."
+    )
     parser.add_argument(
         "--apply", action="store_true", help="Rename files after confirmation."
     )
