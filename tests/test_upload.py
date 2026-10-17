@@ -32,6 +32,20 @@ def test_add_arguments_accepts_one_or_more_local_files() -> None:
 
     assert args.files == [Path("first.pdf"), Path("second.jpg")]
     assert args.apply is False
+    assert args.receipt_date is None
+    assert args.payee is None
+
+
+def test_add_arguments_accepts_shared_date_and_payee_defaults() -> None:
+    parser = argparse.ArgumentParser()
+    add_arguments(parser)
+
+    args = parser.parse_args(
+        ["--date", "2026/01/13", "--payee", "Home Depot", "first.pdf"]
+    )
+
+    assert args.receipt_date == "2026-01-13"
+    assert args.payee == "Home Depot"
 
 
 def test_add_arguments_requires_at_least_one_local_file() -> None:
@@ -51,6 +65,8 @@ def test_run_previews_uploads_without_uploading(tmp_path: Path) -> None:
     args = argparse.Namespace(
         files=[local_file],
         apply=False,
+        receipt_date=None,
+        payee=None,
         settings=TEST_CONFIG,
     )
     answers = iter(["", "", "10", ""])
@@ -81,6 +97,8 @@ def test_run_uploads_then_offers_to_trash_each_source(tmp_path: Path) -> None:
     args = argparse.Namespace(
         files=[local_file],
         apply=True,
+        receipt_date=None,
+        payee=None,
         settings=TEST_CONFIG,
     )
     answers = iter(["2026-01-13", "Home Depot", "10", "nails.pdf", "", ""])
@@ -104,4 +122,34 @@ def test_run_uploads_then_offers_to_trash_each_source(tmp_path: Path) -> None:
     assert messages[-2:] == [
         "MOVED TO TRASH: receipt.pdf",
         "Uploaded 1 file(s).",
+    ]
+
+
+def test_run_uses_shared_date_and_payee_as_editable_defaults(tmp_path: Path) -> None:
+    first_file = tmp_path / "first.pdf"
+    second_file = tmp_path / "second.pdf"
+    first_file.touch()
+    second_file.touch()
+    args = argparse.Namespace(
+        files=[first_file, second_file],
+        apply=False,
+        receipt_date="2026-01-13",
+        payee="Home Depot",
+        settings=TEST_CONFIG,
+    )
+    answers = iter(["", "", "10", "nails.pdf", "", "", "20", "paint.pdf"])
+    messages: list[str] = []
+
+    result = run(
+        args,
+        input_reader=lambda _: next(answers),
+        writer=messages.append,
+        service_factory=lambda _credentials, _token: (object(), object()),
+        file_lister=lambda _service, _folder_id: [],
+    )
+
+    assert result == 0
+    assert messages[-2:] == [
+        "WOULD UPLOAD: first.pdf -> 2026-01-13 - Home Depot - 10.00 - nails.pdf",
+        "WOULD UPLOAD: second.pdf -> 2026-01-13 - Home Depot - 20.00 - paint.pdf",
     ]

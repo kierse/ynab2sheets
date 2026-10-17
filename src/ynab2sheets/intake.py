@@ -153,8 +153,10 @@ def collect_intake_plans(
     input_reader: InputReader = input,
     writer: Writer = print,
     date_provider: DateProvider = date.today,
+    receipt_date_default: str | None = None,
+    payee_default: str | None = None,
 ) -> list[IntakePlan]:
-    """Run the receipt naming wizard and return confirmed file plans."""
+    """Run the receipt naming wizard with optional shared defaults."""
     plans: list[IntakePlan] = []
     for item in sorted(items, key=lambda candidate: candidate.filename.lower()):
         defaults = parse_receipt_filename(item.filename)
@@ -171,7 +173,9 @@ def collect_intake_plans(
                 writer(f"UNCHANGED: {item.filename}")
                 continue
         writer(f"\nReceipt: {item.filename}")
-        date_default = defaults.receipt_date or date_provider().isoformat()
+        date_default = (
+            receipt_date_default or defaults.receipt_date or date_provider().isoformat()
+        )
         receipt_date = _prompt_required(
             "Date", date_default, normalize_date, input_reader, writer
         )
@@ -179,7 +183,7 @@ def collect_intake_plans(
             writer("SKIPPED")
             continue
         payee = _prompt_required(
-            "Payee", defaults.payee, _normalize_text, input_reader, writer
+            "Payee", payee_default or defaults.payee, _normalize_text, input_reader, writer
         )
         if payee is None:
             writer("SKIPPED")

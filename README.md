@@ -116,6 +116,16 @@ then uploads them to the designated Drive intake folder. It derives
 conservative defaults from each filename and prompts for the four required
 filename parts.
 
+When several receipts share a date or payee, supply `--date` and/or `--payee`
+to use them as editable defaults for every file in that upload:
+
+```sh
+ynab2sheets upload \
+  --date 2026-10-16 \
+  --payee "Home Depot" \
+  first-receipt.pdf second-receipt.pdf
+```
+
 ```sh
 ynab2sheets upload \
   "/path/to/first-receipt.pdf" \

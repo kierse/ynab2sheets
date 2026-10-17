@@ -17,6 +17,7 @@ from ynab2sheets.intake import (
     Writer,
     collect_intake_plans,
     list_intake_files,
+    normalize_date,
     validate_intake_plans,
 )
 from ynab2sheets.rename_receipts import get_google_services
@@ -55,6 +56,14 @@ def move_to_trash(path: Path) -> None:
     send2trash(str(path))
 
 
+def nonempty_text(value: str) -> str:
+    """Normalize a command-line text value and reject blank input."""
+    normalized = value.strip()
+    if not normalized:
+        raise argparse.ArgumentTypeError("Value cannot be blank.")
+    return normalized
+
+
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     """Register the ``upload`` command's arguments with the main CLI."""
     parser.description = (
@@ -64,6 +73,17 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--apply", action="store_true", help="Upload files after confirmation."
+    )
+    parser.add_argument(
+        "--date",
+        dest="receipt_date",
+        type=normalize_date,
+        help="Default receipt date for every file (YYYY-MM-DD or YYYY/MM/DD).",
+    )
+    parser.add_argument(
+        "--payee",
+        type=nonempty_text,
+        help="Default payee for every file.",
     )
     parser.add_argument("files", type=Path, nargs="+", help="Local receipt files.")
 
@@ -88,7 +108,13 @@ def run(
     existing_items = file_lister(drive_service, settings.intake_folder_id)
     items = [IntakeItem(None, path.name, path) for path in args.files]
     try:
-        plans = collect_intake_plans(items, input_reader, writer)
+        plans = collect_intake_plans(
+            items,
+            input_reader,
+            writer,
+            receipt_date_default=args.receipt_date,
+            payee_default=args.payee,
+        )
     except IntakeAborted:
         writer("Upload cancelled; no Drive changes were made.")
         return 0
