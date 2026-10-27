@@ -5,10 +5,10 @@ or Google credentials belong in this repository.
 
 ## Rename 2026 receipt files
 
-`ynab2sheets rename` reads receipt links directly from the `Ledger` tab in a
-Google Sheet and renames the linked Google Drive files. It changes only Drive
-filenames; a Drive file's ID and existing share links remain the same. Use
-`--sheet-name` to select another tab or XLSX worksheet.
+`ynab2sheets rename` reads receipt links from a Google Sheets tab and renames
+the linked Google Drive files. It changes only Drive filenames; a Drive file's
+ID and existing share links remain the same. `--sheet-name` is required and
+selects the Google Sheets tab or XLSX worksheet to read.
 
 It uses the current ledger columns: `A` date, `C` payee, `H` amount, and `K`
 Drive receipt link. Override any of them with `--date-column`,
@@ -53,20 +53,22 @@ YYYY-MM-DD - Payee - 123.45 - existing description.pdf
 4. Run a dry run. The first run opens a browser for Google authorization:
 
    ```sh
-   ynab2sheets rename --year 2026
+   ynab2sheets rename --year 2026 --sheet-name "Accountant View"
    ```
 
 Review every `WOULD RENAME` line. The command does not change Drive unless you
 add `--apply`:
 
 ```sh
-ynab2sheets rename --year 2026 --apply
+ynab2sheets rename --year 2026 --sheet-name "Accountant View" --apply
 ```
 
-For example, select an alternate tab with:
+The default columns describe the legacy ledger layout. The generated
+`Accountant View` uses amount column `G` and receipt-link column `H`, so use:
 
 ```sh
-ynab2sheets rename --year 2026 --sheet-name "2026 Ledger"
+ynab2sheets rename --year 2026 --sheet-name "Accountant View" \
+  --amount-column G --receipt-link-column H
 ```
 
 An XLSX export remains available as a fallback via `--file "/path/to/Ledger.xlsx"`.
@@ -86,7 +88,7 @@ Add `--verbose` before the subcommand to show safe progress information while
 troubleshooting:
 
 ```sh
-ynab2sheets --verbose rename --year 2026
+ynab2sheets --verbose rename --year 2026 --sheet-name "Accountant View"
 ```
 
 Drive requests retry transient timeouts and temporary API errors with bounded

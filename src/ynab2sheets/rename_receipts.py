@@ -705,8 +705,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--sheet-name",
-        default="Ledger",
-        help="Google Sheets tab or XLSX worksheet to read (default: Ledger).",
+        required=True,
+        help="Google Sheets tab or XLSX worksheet to read.",
     )
     parser.add_argument(
         "--date-column",

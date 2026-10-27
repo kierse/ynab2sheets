@@ -71,11 +71,13 @@ def test_add_arguments_defaults_apply_to_false() -> None:
         [
             "--year",
             "2026",
+            "--sheet-name",
+            "Accountant View",
         ]
     )
 
     assert args.file is None
-    assert args.sheet_name == "Ledger"
+    assert args.sheet_name == "Accountant View"
     assert args.date_column == "A"
     assert args.payee_column == "C"
     assert args.amount_column == "H"
@@ -85,7 +87,7 @@ def test_add_arguments_defaults_apply_to_false() -> None:
 
 @pytest.mark.parametrize(
     "missing_option",
-    ["--year"],
+    ["--year", "--sheet-name"],
 )
 def test_add_arguments_requires_every_required_option(missing_option: str) -> None:
     parser = argparse.ArgumentParser()
@@ -93,6 +95,7 @@ def test_add_arguments_requires_every_required_option(missing_option: str) -> No
     options = {
         "--file": "ledger.xlsx",
         "--year": "2026",
+        "--sheet-name": "Accountant View",
     }
     arguments = [
         item
@@ -109,9 +112,12 @@ def test_add_arguments_allows_a_configured_ledger_source() -> None:
     parser = argparse.ArgumentParser()
     add_arguments(parser)
 
-    args = parser.parse_args(["--year", "2026"])
+    args = parser.parse_args(
+        ["--year", "2026", "--sheet-name", "Accountant View"]
+    )
 
     assert args.file is None
+    assert args.sheet_name == "Accountant View"
     assert not hasattr(args, "spreadsheet_id")
 
 
@@ -126,6 +132,8 @@ def test_add_arguments_rejects_removed_spreadsheet_override() -> None:
                 "spreadsheet-id",
                 "--year",
                 "2026",
+                "--sheet-name",
+                "Accountant View",
             ]
         )
 

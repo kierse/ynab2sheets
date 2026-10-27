@@ -49,7 +49,15 @@ def test_verbose_is_available_at_the_top_level() -> None:
 
 def test_config_path_is_available_at_the_top_level() -> None:
     args = build_parser().parse_args(
-        ["--config", "/tmp/ynab2sheets.toml", "rename", "--year", "2026"]
+        [
+            "--config",
+            "/tmp/ynab2sheets.toml",
+            "rename",
+            "--year",
+            "2026",
+            "--sheet-name",
+            "Accountant View",
+        ]
     )
 
     assert args.config == Path("/tmp/ynab2sheets.toml")
