@@ -95,12 +95,25 @@ ACCOUNTANT_VIEW_HEADERS = (
     "Tag",
     "Amount",
     "Receipt URLs",
+    "Receipt Status",
     "Comments",
 )
-MANUAL_ENTRIES_HEADERS = ACCOUNTANT_VIEW_HEADERS
+MANUAL_ENTRIES_HEADERS = (
+    "Date",
+    "Unit",
+    "Payee",
+    "Type 1",
+    "Type 2",
+    "Tag",
+    "Amount",
+    "Receipt URLs",
+    "Comments",
+)
 TENANCIES_HEADERS = ("Payee", "Unit", "Start Date", "End Date")
 NO_RECEIPT_STATUS = "No receipt"
 IGNORED_RECEIPT_STATUS = "Ignored"
+LINKED_RECEIPT_STATUS = "Linked"
+MISSING_RECEIPT_STATUS = "Missing"
 RECEIPT_ASSOCIATION_STATUSES = frozenset(
     {NO_RECEIPT_STATUS, IGNORED_RECEIPT_STATUS}
 )
@@ -218,6 +231,7 @@ class AccountantRow:
     amount: Decimal
     receipt_urls: tuple[str, ...]
     memo: str
+    receipt_status: str = ""
 
 
 @dataclass(frozen=True)
@@ -762,6 +776,17 @@ def ignored_receipt_association_source_ids(
     )
 
 
+def no_receipt_association_source_ids(
+    associations: Sequence[ReceiptAssociation],
+) -> frozenset[str]:
+    """Return source IDs explicitly resolved as needing no receipt."""
+    return frozenset(
+        association.source_id
+        for association in associations
+        if association.receipt_status == NO_RECEIPT_STATUS
+    )
+
+
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     """Register options for previewing or rebuilding the Audit tab."""
     parser.description = (
@@ -853,7 +878,9 @@ def run(
         if annotation.status == "active"
     }
     preview_accountant_rows, squash_issues = prepare_accountant_rows(
-        audit_rows, active_tags
+        audit_rows,
+        active_tags,
+        no_receipt_association_source_ids(receipt_associations),
     )
     accountant_rows = merge_accountant_rows(preview_accountant_rows, manual_entries)
     report = replace(
@@ -1231,7 +1258,9 @@ def build_annotations(
 
 
 def prepare_accountant_rows(
-    audit_rows: Sequence[AuditRow], tags: Mapping[str, str]
+    audit_rows: Sequence[AuditRow],
+    tags: Mapping[str, str],
+    no_receipt_source_ids: Sequence[str] = (),
 ) -> tuple[tuple[AccountantRow, ...], tuple[str, ...]]:
     """Build clean rows and reject Squash-flagged splits with incompatible data."""
     included_audit_rows = tuple(
@@ -1240,6 +1269,7 @@ def prepare_accountant_rows(
         if row.accountant_view_status == ACCOUNTANT_VIEW_STATUS_INCLUDED
     )
     squashed_rows: dict[str, list[AuditRow]] = {}
+    no_receipt_source_id_set = frozenset(no_receipt_source_ids)
     for row in included_audit_rows:
         if row.squash_split:
             squashed_rows.setdefault(row.parent_transaction_id, []).append(row)
@@ -1250,7 +1280,13 @@ def prepare_accountant_rows(
     for row in included_audit_rows:
         if not row.squash_split:
             accountant_rows.append(
-                _accountant_row(row, _resolved_tag(row, tags))
+                _accountant_row(
+                    row,
+                    _resolved_tag(row, tags),
+                    receipt_status=_receipt_status(
+                        row, no_receipt_source_id_set
+                    ),
+                )
             )
             continue
         if row.parent_transaction_id in processed_squashes:
@@ -1262,6 +1298,16 @@ def prepare_accountant_rows(
             issues.append(
                 f"{row.parent_transaction_id}: cannot squash split with "
                 "different receipt URLs"
+            )
+            continue
+        receipt_statuses = {
+            _receipt_status(item, no_receipt_source_id_set)
+            for item in rows_to_squash
+        }
+        if len(receipt_statuses) != 1:
+            issues.append(
+                f"{row.parent_transaction_id}: cannot squash split with "
+                "different receipt statuses"
             )
             continue
         category_types = {(item.type_1, item.type_2) for item in rows_to_squash}
@@ -1289,6 +1335,7 @@ def prepare_accountant_rows(
                 split_tags.pop(),
                 unit="Main",
                 amount=sum((item.amount for item in rows_to_squash), Decimal(0)),
+                receipt_status=receipt_statuses.pop(),
             )
         )
     return (
@@ -1337,6 +1384,7 @@ def accountant_view_values(rows: Sequence[AccountantRow]) -> list[list[CellValue
                 row.tag,
                 float(row.amount),
                 "\n".join(row.receipt_urls),
+                row.receipt_status,
                 row.memo,
             ]
         )
@@ -1349,6 +1397,7 @@ def _accountant_row(
     *,
     unit: str | None = None,
     amount: Decimal | None = None,
+    receipt_status: str = "",
 ) -> AccountantRow:
     """Project one raw Audit row into the clean Accountant View shape."""
     return AccountantRow(
@@ -1361,7 +1410,21 @@ def _accountant_row(
         amount=audit_row.amount if amount is None else amount,
         receipt_urls=audit_row.receipt_urls,
         memo=audit_row.memo,
+        receipt_status=receipt_status,
     )
+
+
+def _receipt_status(
+    audit_row: AuditRow, no_receipt_source_ids: frozenset[str]
+) -> str:
+    """Return the Accountant View receipt state for one YNAB-derived row."""
+    if audit_row.receipt_urls:
+        return LINKED_RECEIPT_STATUS
+    if audit_row.source_id in no_receipt_source_ids:
+        return NO_RECEIPT_STATUS
+    if audit_row.amount < 0:
+        return MISSING_RECEIPT_STATUS
+    return ""
 
 
 def _resolved_tag(audit_row: AuditRow, tags: Mapping[str, str]) -> str:

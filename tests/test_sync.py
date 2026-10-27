@@ -19,7 +19,9 @@ from ynab2sheets.sync import (
     ANNOTATIONS_HEADERS,
     AUDIT_HEADERS,
     IGNORED_RECEIPT_STATUS,
+    LINKED_RECEIPT_STATUS,
     MANUAL_ENTRIES_HEADERS,
+    MISSING_RECEIPT_STATUS,
     NO_RECEIPT_STATUS,
     RECEIPT_ASSOCIATIONS_HEADERS,
     TENANCIES_HEADERS,
@@ -651,7 +653,9 @@ def test_run_apply_rebuilds_all_sync_tabs(tmp_path: Path) -> None:
         receipt_associations_sheet_initializer=lambda service, spreadsheet, sheet: _initialize_receipt_associations(
             service, spreadsheet, sheet, receipt_associations_initializations
         ),
-        receipt_association_reader=lambda _service, _spreadsheet, _sheet: (),
+        receipt_association_reader=lambda _service, _spreadsheet, _sheet: (
+            ReceiptAssociation("transaction", "", NO_RECEIPT_STATUS),
+        ),
         drive_file_lister=lambda _service, _folder: {},
         sheet_values_writer=lambda service, spreadsheet, sheet, values: _write_values(
             service, spreadsheet, sheet, values, sheet_value_writes
@@ -697,6 +701,7 @@ def test_run_apply_rebuilds_all_sync_tabs(tmp_path: Path) -> None:
                     "",
                     -500.0,
                     "",
+                    "",
                     "October rent written off",
                 ),
                 (
@@ -708,6 +713,7 @@ def test_run_apply_rebuilds_all_sync_tabs(tmp_path: Path) -> None:
                     "2026 unit 01 reno",
                     -1.0,
                     "",
+                    NO_RECEIPT_STATUS,
                     "Parent memo",
                 ),
             ),
@@ -941,6 +947,64 @@ def test_apply_receipt_urls_respects_no_receipt_resolution() -> None:
     assert receipt_link_preparation.summary.automatic_matches == 0
     assert receipt_link_preparation.summary.unmatched_receipts == 0
     assert receipt_link_preparation.summary.unmatched_audit_rows == 0
+
+
+def test_prepare_accountant_rows_labels_receipt_resolution() -> None:
+    receipt_url = "https://example.test/receipt"
+    audit_rows = (
+        _audit_row("no-receipt", source_id="no-receipt-source"),
+        _audit_row(
+            "linked",
+            source_id="linked-source",
+            receipt_urls=(receipt_url,),
+        ),
+        _audit_row(
+            "income",
+            source_id="income-source",
+            amount=Decimal(1),
+        ),
+        _audit_row("missing", source_id="missing-source"),
+    )
+
+    rows, issues = prepare_accountant_rows(
+        audit_rows,
+        {},
+        ("no-receipt-source",),
+    )
+
+    assert issues == ()
+    assert [row.receipt_status for row in rows] == [
+        NO_RECEIPT_STATUS,
+        LINKED_RECEIPT_STATUS,
+        "",
+        MISSING_RECEIPT_STATUS,
+    ]
+
+
+def test_prepare_accountant_rows_rejects_squash_with_different_receipt_statuses() -> None:
+    audit_rows = (
+        _audit_row(
+            "split",
+            source_id="no-receipt-source",
+            amount=Decimal(-10),
+            squash_split=True,
+        ),
+        _audit_row(
+            "split",
+            source_id="missing-source",
+            amount=Decimal(-20),
+            squash_split=True,
+        ),
+    )
+
+    rows, issues = prepare_accountant_rows(
+        audit_rows,
+        {},
+        ("no-receipt-source",),
+    )
+
+    assert rows == ()
+    assert issues == ("split: cannot squash split with different receipt statuses",)
 
 
 def test_apply_receipt_urls_excludes_ignored_audit_rows_from_diagnostics() -> None:

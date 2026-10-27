@@ -231,9 +231,8 @@ Status` of `Needs tenancy mapping`; it is reported and excluded from Accountant
 View rather than guessed. Its Audit row uses `Income` for Type 1, a blank Type
 2, the tenant's original payee, and the YNAB memo unchanged.
 
-`Manual Entries` is another human-owned tab. It has the same columns as
-`Accountant View` and is for adjustments that have no YNAB transaction, such
-as rent or hydro you have decided will not be collected:
+`Manual Entries` is another human-owned tab for adjustments that have no YNAB
+transaction, such as rent or hydro you have decided will not be collected:
 
 | Date | Unit | Payee | Type 1 | Type 2 | Tag | Amount | Receipt URLs | Comments |
 | --- | --- | --- | --- | --- | --- | ---: | --- | --- |
@@ -268,9 +267,15 @@ Add `--apply` to create or fully rebuild three tool-owned tabs:
 - `Accountant View` is rebuilt from Audit, active annotations, and Manual
   Entries. It follows the ledger's clean layout—date, unit, payee, types, tag,
   amount, and YNAB memo—without raw IDs or Audit-row links. It also includes
-  generated receipt URLs. Its Amount is signed as it is in YNAB. Rows are
-  sorted newest-first; rows sharing a date retain their YNAB order, followed by
-  Manual Entries for that date.
+  generated receipt URLs and a machine-owned `Receipt Status`. For YNAB rows,
+  the status is `Linked` when a receipt URL is present, `No receipt` when that
+  status was explicitly recorded in Receipt Associations, and `Missing` when a
+  negative transaction has neither. Manual Entries have a blank Receipt Status.
+  Its Amount is signed as it is in YNAB. Rows are sorted newest-first; rows
+  sharing a date retain their YNAB order, followed by Manual Entries for that
+  date. To highlight only negative rows that still need a receipt, use this
+  custom conditional-format formula for the Accountant View data range:
+  `=AND($G2<0,$I2="Missing")`.
 
 An applied sync also creates the human-owned `Manual Entries` and `Receipt
 Associations` tabs if they are missing. `Receipt Associations` has `YNAB Source
@@ -279,7 +284,8 @@ relationship. The same receipt URL may appear in multiple rows and a
 transaction may appear in multiple rows. To record that a source transaction
 needs no receipt, leave `Receipt URL` blank and enter `No
 receipt` in `Receipt Status`; the transaction remains in both ledger views but
-is excluded from receipt-matching diagnostics. To omit a source transaction
+is excluded from receipt-matching diagnostics and its Accountant View Receipt
+Status is `No receipt`. To omit a source transaction
 from Accountant View, leave `Receipt URL` blank and enter `Ignored`. This keeps
 the source transaction in Audit with `Accountant View Status` set to `Ignored`,
 while excluding it from Accountant View, receipt matching, and receipt
@@ -294,9 +300,9 @@ before writing any Sheets data in that case.
 
 An ordinary split remains multiple Accountant View rows. A split using the
 configured Squash flag becomes one `Main` row only when every included split
-row has the same `Type 1`, `Type 2`, and set of receipt URLs; otherwise it is
-reported as a validation issue and omitted from Accountant View until it is
-corrected.
+row has the same `Type 1`, `Type 2`, receipt status, and set of receipt URLs;
+otherwise it is reported as a validation issue and omitted from Accountant View
+until it is corrected.
 
 Configured category-group prefixes permanently exclude matching activity from
 both Audit and Accountant View. Configured Ready-to-Assign payee IDs do the
