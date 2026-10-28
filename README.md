@@ -16,8 +16,9 @@ Drive receipt link. Override any of them with `--date-column`,
 file used by multiple same-date/same-payee rows is renamed once, using their
 summed amount. This makes existing split receipts safe to process.
 
-New names preserve the existing human-entered filename description and update
-only the leading date, payee, and amount:
+New names preserve the existing human-entered filename description and any
+valid leading invoice date. When a filename has no valid leading date, Rename
+uses the ledger transaction date instead. It always updates payee and amount:
 
 ```text
 YYYY-MM-DD - Payee - 123.45 - existing description.pdf

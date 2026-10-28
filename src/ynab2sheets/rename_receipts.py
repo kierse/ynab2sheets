@@ -36,15 +36,20 @@ FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
 DRIVE_FILE_ID_PATTERN = re.compile(r"/d/([A-Za-z0-9_-]+)")
 COLUMN_NAME_PATTERN = re.compile(r"^[A-Za-z]+$")
 SLASH_DATE_PATTERN = re.compile(r"^(\d{4})/(\d{2})/(\d{2})$")
+FILENAME_DATE_TEXT_PATTERN = r"\d{4}(?:-\d{2}-\d{2}|/\d{2}/\d{2})"
 INVALID_FILENAME_CHARACTERS = re.compile(r'[\\/:*?"<>|]+')
 WHITESPACE = re.compile(r"\s+")
+LEADING_FILENAME_DATE_PATTERN = re.compile(
+    rf"^(?P<date>{FILENAME_DATE_TEXT_PATTERN})(?=\s*[—–-]\s*|\s+)"
+)
 LEADING_DATE_PATTERN = re.compile(
-    r"^\d{4}-\d{2}-\d{2}(?:\s*[—–-]\s*|\s+)",
+    rf"^{FILENAME_DATE_TEXT_PATTERN}(?:\s*[—–-]\s*|\s+)",
 )
 GENERATED_PREFIX_PATTERN = re.compile(
-    r"^\d{4}-\d{2}-\d{2}\s*[—–-]\s*.+?\s*[—–-]\s*"
+    rf"^{FILENAME_DATE_TEXT_PATTERN}\s*[—–-]\s*.+?\s*[—–-]\s*"
     r"\d+(?:\.\d{2})?\s*[—–-]\s*",
 )
+PREFIX_DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}")
 SPREADSHEET_NAMESPACE = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 RELATIONSHIPS_NAMESPACE = (
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -145,6 +150,17 @@ def make_receipt_prefix(transaction_date: date, payee: str, amount: float) -> st
     )
 
 
+def leading_filename_date(filename: str) -> date | None:
+    """Return a valid date at the start of a receipt filename, if present."""
+    match = LEADING_FILENAME_DATE_PATTERN.match(filename)
+    if match is None:
+        return None
+    try:
+        return parse_ledger_date(match["date"])
+    except ValueError:
+        return None
+
+
 def description_from_existing_filename(filename: str) -> str:
     """Keep the existing human description while removing an old generated prefix."""
     description = GENERATED_PREFIX_PATTERN.sub("", filename)
@@ -153,7 +169,10 @@ def description_from_existing_filename(filename: str) -> str:
 
 
 def make_renamed_filename(prefix: str, existing_filename: str) -> str:
-    """Combine a new machine-managed prefix with the existing description."""
+    """Combine a new prefix with the existing date and human description."""
+    existing_date = leading_filename_date(existing_filename)
+    if existing_date is not None:
+        prefix = PREFIX_DATE_PATTERN.sub(existing_date.isoformat(), prefix, count=1)
     description = description_from_existing_filename(existing_filename)
     return f"{prefix} - {description}"
 

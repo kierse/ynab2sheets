@@ -479,7 +479,34 @@ def test_make_renamed_filename_keeps_existing_human_description() -> None:
         "2026-09-01 unit 01 hydro.pdf",
     )
 
-    assert filename == "2026-09-02 - Toronto Hydro - 91.35 - unit 01 hydro.pdf"
+    assert filename == "2026-09-01 - Toronto Hydro - 91.35 - unit 01 hydro.pdf"
+
+
+def test_make_renamed_filename_normalizes_a_valid_slash_date() -> None:
+    filename = make_renamed_filename(
+        "2026-09-02 - Toronto Hydro - 91.35",
+        "2026/09/01 - september unit 01.pdf",
+    )
+
+    assert filename == "2026-09-01 - Toronto Hydro - 91.35 - september unit 01.pdf"
+
+
+def test_make_renamed_filename_uses_ledger_date_when_existing_date_is_invalid() -> None:
+    filename = make_renamed_filename(
+        "2026-09-02 - Toronto Hydro - 91.35",
+        "2026-09-31 - september unit 01.pdf",
+    )
+
+    assert filename == "2026-09-02 - Toronto Hydro - 91.35 - september unit 01.pdf"
+
+
+def test_make_renamed_filename_uses_ledger_date_when_filename_has_no_date() -> None:
+    filename = make_renamed_filename(
+        "2026-09-02 - Toronto Hydro - 91.35",
+        "september unit 01.pdf",
+    )
+
+    assert filename == "2026-09-02 - Toronto Hydro - 91.35 - september unit 01.pdf"
 
 
 def test_description_from_existing_filename_removes_prior_generated_prefix() -> None:
@@ -511,7 +538,7 @@ def test_make_renamed_filename_preserves_an_arbitrary_extension() -> None:
         "2026-01-01 receipt description.xyz",
     )
 
-    assert filename == "2026-01-02 - Vendor - 12.50 - receipt description.xyz"
+    assert filename == "2026-01-01 - Vendor - 12.50 - receipt description.xyz"
 
 
 def test_create_rename_plans_sums_rows_with_same_receipt() -> None:
