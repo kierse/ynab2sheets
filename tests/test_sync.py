@@ -1523,6 +1523,29 @@ def test_audit_sheet_values_preserve_raw_ynab_audit_data() -> None:
     ]
 
 
+def test_audit_sheet_values_order_transactions_newest_first() -> None:
+    values = audit_sheet_values(
+        (
+            _audit_row(
+                "older", payee="Older", transaction_date=date(2026, 1, 1)
+            ),
+            _audit_row(
+                "newer", payee="Newer", transaction_date=date(2026, 9, 22)
+            ),
+            _audit_row(
+                "same-day", payee="Same day", transaction_date=date(2026, 9, 22)
+            ),
+        )
+    )
+
+    assert [row[6] for row in values[1:]] == ["Newer", "Same day", "Older"]
+    assert [row[4] for row in values[1:]] == [
+        "2026-09-22",
+        "2026-09-22",
+        "2026-01-01",
+    ]
+
+
 def test_rebuild_audit_sheet_creates_the_missing_tab_and_replaces_values() -> None:
     service = _FakeSheetsService(existing_sheet_names=[])
 

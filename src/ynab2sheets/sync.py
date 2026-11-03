@@ -1063,9 +1063,9 @@ def _classify_account(
 
 
 def audit_sheet_values(rows: Sequence[AuditRow]) -> list[list[str | float | bool]]:
-    """Return Google Sheets cell values for the raw, rebuildable Audit tab."""
+    """Return newest-first Google Sheets values for the rebuildable Audit tab."""
     values: list[list[str | float | bool]] = [list(AUDIT_HEADERS)]
-    for row in rows:
+    for row in sorted(rows, key=lambda audit_row: audit_row.transaction_date, reverse=True):
         values.append(
             [
                 row.source_id,
