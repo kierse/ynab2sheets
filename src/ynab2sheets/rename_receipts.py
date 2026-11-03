@@ -112,13 +112,15 @@ class RenameResult:
 
 @dataclass(frozen=True)
 class RenameUpdate:
-    """One Drive file metadata update prepared for a batch request."""
+    """One Drive file rename or move update prepared for a batch request."""
 
     position: int
     total: int
     file_id: str
     row_numbers: str
     new_name: str
+    add_parent_id: str | None = None
+    remove_parent_id: str | None = None
 
 
 def parse_drive_file_id(link: str) -> str | None:
@@ -598,11 +600,7 @@ def apply_rename_batches(
             request_id = str(index)
             request_ids[request_id] = update
             batch.add(
-                service.files().update(
-                    fileId=update.file_id,
-                    body={"name": update.new_name},
-                    fields="id,name",
-                ),
+                _drive_file_update_request(service, update),
                 request_id=request_id,
             )
 
@@ -631,13 +629,9 @@ def apply_rename_batches(
             if is_transient_drive_error(error):
                 try:
                     request_executor(
-                        lambda update=update: service.files()
-                        .update(
-                            fileId=update.file_id,
-                            body={"name": update.new_name},
-                            fields="id,name",
-                        )
-                        .execute(),
+                        lambda update=update: _drive_file_update_request(
+                            service, update
+                        ).execute(),
                         f"Renaming receipt for Ledger rows {update.row_numbers}",
                     )
                     changed += 1
@@ -651,6 +645,20 @@ def apply_rename_batches(
             )
 
     return RenameResult(changed=changed, failed=failures)
+
+
+def _drive_file_update_request(service: Resource, update: RenameUpdate) -> Any:
+    """Build one Drive request that renames a file and optionally moves it."""
+    options: dict[str, Any] = {
+        "fileId": update.file_id,
+        "body": {"name": update.new_name},
+        "fields": "id,name",
+    }
+    if update.add_parent_id is not None:
+        options["addParents"] = update.add_parent_id
+    if update.remove_parent_id is not None:
+        options["removeParents"] = update.remove_parent_id
+    return service.files().update(**options)
 
 
 def rename_receipts(

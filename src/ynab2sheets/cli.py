@@ -48,13 +48,13 @@ def build_parser() -> argparse.ArgumentParser:
     rename_parser.set_defaults(handler=rename_receipts.run)
 
     intake_parser = subcommands.add_parser(
-        "intake", help="Prepare receipt filenames in a Drive intake folder."
+        "intake", help="Rename and file receipts from a Drive intake folder."
     )
     intake.add_arguments(intake_parser)
     intake_parser.set_defaults(handler=intake.run)
 
     upload_parser = subcommands.add_parser(
-        "upload", help="Prepare and upload local receipts to a Drive intake folder."
+        "upload", help="Prepare and upload local receipts to a selected Drive folder."
     )
     upload.add_arguments(upload_parser)
     upload_parser.set_defaults(handler=upload.run)

@@ -114,16 +114,19 @@ ruff check .
 
 ## Upload local receipt files
 
-`ynab2sheets upload` prepares one or more local receipts for a later YNAB sync,
-then uploads them to the designated Drive intake folder. It derives
-conservative defaults from each filename and prompts for the four required
-filename parts.
+`ynab2sheets upload` prepares one or more local receipts for a later YNAB sync.
+It derives conservative defaults from each filename, prompts for the four
+required filename parts, then asks where to upload each receipt. `--year` is
+required. The command displays the configured receipt-year folder and all of
+its subfolders; select a number to upload directly to that folder. Press Enter
+to use the designated Drive intake folder instead.
 
 When several receipts share a date or payee, supply `--date` and/or `--payee`
 to use them as editable defaults for every file in that upload:
 
 ```sh
 ynab2sheets upload \
+  --year 2026 \
   --date 2026-10-16 \
   --payee "Home Depot" \
   first-receipt.pdf second-receipt.pdf
@@ -131,6 +134,7 @@ ynab2sheets upload \
 
 ```sh
 ynab2sheets upload \
+  --year 2026 \
   "/path/to/first-receipt.pdf" \
   "/path/to/second-receipt.jpg"
 ```
@@ -148,6 +152,7 @@ file to the operating system Trash; the default is yes.
 
 ```sh
 ynab2sheets upload \
+  --year 2026 \
   --apply \
   "/path/to/new-receipt.pdf"
 ```
@@ -155,17 +160,20 @@ ynab2sheets upload \
 ## Intake files already in Drive
 
 `ynab2sheets intake` handles files that are already in the designated Drive
-intake folder—such as files uploaded from your phone. It uses the same naming
-wizard, skips files that already follow the standard, and previews by default.
-Use `--apply` to confirm its batch rename operation; that final confirmation
-defaults to yes:
+intake folder—such as files uploaded from your phone. `--year` is required.
+It uses the same naming wizard, then asks where to move each receipt in that
+year's configured folder tree. Files that already follow the standard skip the
+naming prompts but still ask for a destination. It previews all moves and
+renames by default. Use `--apply` to confirm the batch update; that final
+confirmation defaults to yes:
 
 ```sh
 ynab2sheets intake \
+  --year 2026 \
   --apply
 ```
 
-Remote renames use Drive batch requests.
+Remote renames and moves use Drive batch requests.
 
 ## YNAB sync and Audit tab
 
@@ -454,8 +462,8 @@ All operations use the single `ynab2sheets` entry point:
 
 ```text
 ynab2sheets rename ...  Preview or apply receipt filename changes.
-ynab2sheets intake ...  Interactively prepare receipts in a Drive intake folder.
-ynab2sheets upload ...  Prepare and upload local receipts to that folder.
+ynab2sheets intake ...  Standardize and file receipts from a Drive intake folder.
+ynab2sheets upload ...  Prepare and upload local receipts to a selected folder.
 ynab2sheets sync        Preview or rebuild Audit, Annotations, and Accountant View.
 ynab2sheets match-receipts --year YEAR
                        Report receipt/Audit matches without changing Drive or Sheets.

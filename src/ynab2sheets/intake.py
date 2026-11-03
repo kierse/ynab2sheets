@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import argparse
 import re
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections import deque
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ynab2sheets.config import AppConfig
+from ynab2sheets.config import AppConfig, ConfigError
 from ynab2sheets.rename_receipts import (
     FOLDER_MIME_TYPE,
     RenameUpdate,
@@ -29,6 +30,7 @@ Writer = Callable[[str], None]
 DateProvider = Callable[[], date]
 ServiceFactory = Callable[[Path, Path], tuple[Any, Any]]
 FileLister = Callable[[Any, str], list["IntakeItem"]]
+ReceiptFolderTreeLister = Callable[[Any, str, str], "ReceiptFolderTree"]
 RenameBatchApplier = Callable[[Any, list[RenameUpdate], RequestExecutor], Any]
 DATE_PREFIX_PATTERN = re.compile(
     r"^(?P<date>\d{4}[-/]\d{1,2}[-/]\d{1,2})"
@@ -54,6 +56,22 @@ class IntakeItem:
     file_id: str | None
     filename: str
     local_path: Path | None = None
+    parent_folder_id: str | None = None
+
+
+@dataclass(frozen=True)
+class ReceiptFolder:
+    """One selectable folder within a receipt year's Drive tree."""
+
+    folder_id: str
+    path: str
+
+
+@dataclass(frozen=True)
+class ReceiptFolderTree:
+    """Selectable folders within one receipt year's Drive tree."""
+
+    folders: tuple[ReceiptFolder, ...]
 
 
 @dataclass(frozen=True)
@@ -62,6 +80,7 @@ class IntakePlan:
 
     item: IntakeItem
     new_name: str
+    destination: ReceiptFolder | None = None
 
 
 class IntakeAborted(Exception):
@@ -155,6 +174,7 @@ def collect_intake_plans(
     date_provider: DateProvider = date.today,
     receipt_date_default: str | None = None,
     payee_default: str | None = None,
+    include_unchanged_remote: bool = False,
 ) -> list[IntakePlan]:
     """Run the receipt naming wizard with optional shared defaults."""
     plans: list[IntakePlan] = []
@@ -171,6 +191,9 @@ def collect_intake_plans(
             standardized_name = format_receipt_filename(defaults)
             if standardized_name == item.filename and item.file_id is not None:
                 writer(f"UNCHANGED: {item.filename}")
+                if not include_unchanged_remote:
+                    continue
+                plans.append(IntakePlan(item, standardized_name))
                 continue
         writer(f"\nReceipt: {item.filename}")
         date_default = (
@@ -225,45 +248,184 @@ def list_intake_files(service: Resource, folder_id: str) -> list[IntakeItem]:
         )
         for file_data in response.get("files", []):
             if file_data["mimeType"] != FOLDER_MIME_TYPE:
-                items.append(IntakeItem(file_data["id"], file_data["name"]))
+                items.append(
+                    IntakeItem(
+                        file_data["id"],
+                        file_data["name"],
+                        parent_folder_id=folder_id,
+                    )
+                )
         page_token = response.get("nextPageToken")
         if page_token is None:
             return items
 
 
-def validate_intake_plans(
-    plans: list[IntakePlan], existing_items: list[IntakeItem]
-) -> None:
-    """Reject duplicate destination names before making any Drive changes."""
-    planned_by_name: dict[str, IntakePlan] = {}
-    existing_by_name = {
-        item.filename: item.file_id
-        for item in existing_items
-        if item.file_id is not None
-    }
-    planned_ids = {plan.item.file_id for plan in plans if plan.item.file_id is not None}
+def list_receipt_folder_tree(
+    service: Resource, folder_id: str, root_path: str
+) -> ReceiptFolderTree:
+    """Return every selectable folder in a receipt year without listing files."""
+    pending_folders = deque([ReceiptFolder(folder_id, root_path)])
+    folders: list[ReceiptFolder] = []
+    visited_folder_ids: set[str] = set()
+
+    while pending_folders:
+        folder = pending_folders.popleft()
+        if folder.folder_id in visited_folder_ids:
+            continue
+        visited_folder_ids.add(folder.folder_id)
+        folders.append(folder)
+        page_token: str | None = None
+        while True:
+            response = execute_with_retry(
+                lambda folder=folder, page_token=page_token: service.files()
+                .list(
+                    q=(
+                        f"'{folder.folder_id}' in parents and "
+                        f"mimeType = '{FOLDER_MIME_TYPE}' and trashed = false"
+                    ),
+                    fields="nextPageToken,files(id,name)",
+                    pageSize=1000,
+                    pageToken=page_token,
+                    supportsAllDrives=True,
+                    includeItemsFromAllDrives=True,
+                )
+                .execute(),
+                f"Listing contents of Drive receipt folder {folder.folder_id}",
+            )
+            for file_data in response.get("files", []):
+                pending_folders.append(
+                    ReceiptFolder(
+                        file_data["id"], f"{folder.path} / {file_data['name']}"
+                    )
+                )
+            page_token = response.get("nextPageToken")
+            if page_token is None:
+                break
+
+    return ReceiptFolderTree(tuple(sorted(folders, key=lambda folder: folder.path.casefold())))
+
+
+def select_receipt_destinations(
+    plans: list[IntakePlan],
+    folders: tuple[ReceiptFolder, ...],
+    input_reader: InputReader = input,
+    writer: Writer = print,
+    default_folder: ReceiptFolder | None = None,
+) -> list[IntakePlan]:
+    """Prompt for one destination folder for every prepared receipt."""
+    if not plans:
+        return []
+    if not folders:
+        raise ValueError("The configured receipt year has no selectable folders.")
+
+    writer("\nDestination folders:")
+    for index, folder in enumerate(folders, start=1):
+        writer(f"  {index}. {folder.path}")
+
+    placed_plans: list[IntakePlan] = []
     for plan in plans:
-        if plan.new_name in planned_by_name:
-            raise ValueError(f"Multiple receipts would be named {plan.new_name!r}.")
-        existing_id = existing_by_name.get(plan.new_name)
+        while True:
+            default_text = (
+                f"Enter for {default_folder.path}; " if default_folder else ""
+            )
+            value = input_reader(
+                f"Destination for {plan.new_name} "
+                f"[{default_text}1-{len(folders)}, s, q]: "
+            ).strip()
+            if value.lower() == "s":
+                writer("SKIPPED")
+                break
+            if value.lower() == "q":
+                raise IntakeAborted
+            if not value and default_folder is not None:
+                placed_plans.append(replace(plan, destination=default_folder))
+                break
+            try:
+                selected_index = int(value)
+            except ValueError:
+                selected_index = 0
+            if not 1 <= selected_index <= len(folders):
+                writer(
+                    f"Enter a destination number from 1 to {len(folders)}, "
+                    "s to skip, or q to stop."
+                )
+                continue
+            selected_folder = folders[selected_index - 1]
+            placed_plans.append(replace(plan, destination=selected_folder))
+            break
+    return placed_plans
+
+
+def validate_destination_plans(
+    plans: list[IntakePlan],
+    existing_items_by_folder_id: Mapping[str, tuple[IntakeItem, ...]],
+) -> None:
+    """Reject duplicate names within each selected Drive destination folder."""
+    planned_by_destination_and_name: dict[tuple[str, str], IntakePlan] = {}
+    planned_file_ids = {
+        plan.item.file_id for plan in plans if plan.item.file_id is not None
+    }
+    for plan in plans:
+        if plan.destination is None:
+            raise ValueError("A receipt destination is required.")
+        key = (plan.destination.folder_id, plan.new_name)
+        if key in planned_by_destination_and_name:
+            raise ValueError(
+                f"Multiple receipts would be named {plan.new_name!r} in "
+                f"{plan.destination.path!r}."
+            )
+        existing_item = next(
+            (
+                item
+                for item in existing_items_by_folder_id.get(
+                    plan.destination.folder_id, ()
+                )
+                if item.filename == plan.new_name
+            ),
+            None,
+        )
         if (
-            existing_id
-            and existing_id != plan.item.file_id
-            and existing_id not in planned_ids
+            existing_item is not None
+            and existing_item.file_id != plan.item.file_id
+            and existing_item.file_id not in planned_file_ids
         ):
-            raise ValueError(f"A receipt already has the name {plan.new_name!r}.")
-        planned_by_name[plan.new_name] = plan
+            raise ValueError(
+                f"A receipt in {plan.destination.path!r} already has the name "
+                f"{plan.new_name!r}."
+            )
+        planned_by_destination_and_name[key] = plan
+
+
+def list_selected_destination_items(
+    service: Any,
+    plans: list[IntakePlan],
+    file_lister: FileLister,
+) -> dict[str, tuple[IntakeItem, ...]]:
+    """List receipt files only in the Drive folders selected by the user."""
+    folder_ids = {
+        plan.destination.folder_id
+        for plan in plans
+        if plan.destination is not None
+    }
+    return {
+        folder_id: tuple(file_lister(service, folder_id)) for folder_id in folder_ids
+    }
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     """Register the ``intake`` command's arguments with the main CLI."""
     parser.description = (
-        "Interactively standardize receipt filenames already in the configured "
-        "Google Drive intake folder. It previews bulk renames by default and "
-        "renames files only after --apply and confirmation."
+        "Interactively standardize receipt filenames in the configured Google Drive "
+        "intake folder, then move them to a selected folder in one receipt year. "
+        "It previews changes by default and updates files only after --apply."
     )
     parser.add_argument(
-        "--apply", action="store_true", help="Rename files after confirmation."
+        "--year", type=int, required=True, help="Receipt year to file into."
+    )
+    parser.add_argument(
+        "--apply",
+        action="store_true",
+        help="Rename and move files after confirmation.",
     )
 
 
@@ -273,46 +435,88 @@ def run(
     writer: Writer = print,
     service_factory: ServiceFactory = get_google_services,
     file_lister: FileLister = list_intake_files,
+    folder_tree_lister: ReceiptFolderTreeLister = list_receipt_folder_tree,
     rename_batch_applier: RenameBatchApplier = apply_rename_batches,
 ) -> int:
-    """Rename receipts that are already in the Drive intake folder."""
+    """Rename and file receipts that are already in the Drive intake folder."""
     settings: AppConfig = args.settings
+    receipt_folder_id = settings.receipt_folder_id(args.year)
+    if receipt_folder_id is None:
+        raise ConfigError(
+            f'Receipt folder ID is required; add receipts.year_folders."{args.year}" '
+            "to the config file."
+        )
     drive_service, _ = service_factory(settings.credentials_path, settings.token_path)
     existing_items = file_lister(drive_service, settings.intake_folder_id)
+    receipt_folder_tree = folder_tree_lister(
+        drive_service, receipt_folder_id, str(args.year)
+    )
 
     try:
-        plans = collect_intake_plans(existing_items, input_reader, writer)
+        plans = collect_intake_plans(
+            existing_items,
+            input_reader,
+            writer,
+            include_unchanged_remote=True,
+        )
+        plans = select_receipt_destinations(
+            plans,
+            receipt_folder_tree.folders,
+            input_reader,
+            writer,
+        )
     except IntakeAborted:
         writer("Intake cancelled; no Drive changes were made.")
         return 0
-    validate_intake_plans(plans, existing_items)
+    existing_items_by_folder_id = list_selected_destination_items(
+        drive_service,
+        plans,
+        file_lister,
+    )
+    validate_destination_plans(plans, existing_items_by_folder_id)
 
     if not plans:
         writer("No receipts require intake.")
         return 0
     if not args.apply:
         for plan in plans:
-            writer(f"WOULD RENAME: {plan.item.filename} -> {plan.new_name}")
+            assert plan.destination is not None
+            action = (
+                "WOULD MOVE"
+                if plan.item.filename == plan.new_name
+                else "WOULD MOVE AND RENAME"
+            )
+            writer(
+                f"{action}: {plan.item.filename} -> "
+                f"{plan.destination.path} / {plan.new_name}"
+            )
         return 0
 
     confirmation = input_reader(
-        f"Rename {len(plans)} file(s) in Drive? [Y/n]: "
+        f"Move and rename {len(plans)} file(s) in Drive? [Y/n]: "
     )
     if confirmation.lower() not in {"", "y"}:
         writer("Intake cancelled; no Drive changes were made.")
         return 0
-    updates = [
-        RenameUpdate(
-            position=index,
-            total=len(plans),
-            file_id=plan.item.file_id,
-            row_numbers="intake",
-            new_name=plan.new_name,
+    updates: list[RenameUpdate] = []
+    for index, plan in enumerate(plans, start=1):
+        if plan.item.file_id is None:
+            raise ValueError("A Drive intake receipt must have a file ID.")
+        if plan.destination is None:
+            raise ValueError("A receipt destination is required.")
+        updates.append(
+            RenameUpdate(
+                position=index,
+                total=len(plans),
+                file_id=plan.item.file_id,
+                row_numbers="intake",
+                new_name=plan.new_name,
+                add_parent_id=plan.destination.folder_id,
+                remove_parent_id=settings.intake_folder_id,
+            )
         )
-        for index, plan in enumerate(plans, start=1)
-    ]
     result = rename_batch_applier(drive_service, updates, execute_with_retry)
-    writer(f"Renamed {result.changed} file(s).")
+    writer(f"Updated {result.changed} file(s).")
     if result.failed:
         writer(f"{result.failed} file(s) failed; rerun the command to resume.")
         return 1

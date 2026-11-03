@@ -7,18 +7,24 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from ynab2sheets.config import AppConfig
+from ynab2sheets.config import AppConfig, ConfigError
 from ynab2sheets.intake import (
     InputReader,
     IntakeAborted,
     IntakeItem,
     IntakePlan,
+    ReceiptFolder,
+    ReceiptFolderTree,
+    ReceiptFolderTreeLister,
     ServiceFactory,
     Writer,
     collect_intake_plans,
     list_intake_files,
+    list_receipt_folder_tree,
+    list_selected_destination_items,
     normalize_date,
-    validate_intake_plans,
+    select_receipt_destinations,
+    validate_destination_plans,
 )
 from ynab2sheets.rename_receipts import get_google_services
 
@@ -68,8 +74,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     """Register the ``upload`` command's arguments with the main CLI."""
     parser.description = (
         "Interactively standardize local receipt filenames, then upload them to "
-        "the configured Google Drive intake folder. It previews uploads by "
-        "default and uploads files only after --apply and confirmation."
+        "a selected folder in one receipt year. It previews uploads by default "
+        "and uploads files only after --apply and confirmation."
+    )
+    parser.add_argument(
+        "--year", type=int, required=True, help="Receipt year to file into."
     )
     parser.add_argument(
         "--apply", action="store_true", help="Upload files after confirmation."
@@ -94,6 +103,7 @@ def run(
     writer: Writer = print,
     service_factory: ServiceFactory = get_google_services,
     file_lister: FileLister = list_intake_files,
+    folder_tree_lister: ReceiptFolderTreeLister = list_receipt_folder_tree,
     uploader: Uploader = upload_receipt_file,
     trash_mover: TrashMover = move_to_trash,
 ) -> int:
@@ -104,8 +114,17 @@ def run(
         raise ValueError(f"Local file does not exist: {missing_file_names}")
 
     settings: AppConfig = args.settings
+    receipt_folder_id = settings.receipt_folder_id(args.year)
+    if receipt_folder_id is None:
+        raise ConfigError(
+            f'Receipt folder ID is required; add receipts.year_folders."{args.year}" '
+            "to the config file."
+        )
     drive_service, _ = service_factory(settings.credentials_path, settings.token_path)
-    existing_items = file_lister(drive_service, settings.intake_folder_id)
+    receipt_folder_tree: ReceiptFolderTree = folder_tree_lister(
+        drive_service, receipt_folder_id, str(args.year)
+    )
+    intake_folder = ReceiptFolder(settings.intake_folder_id, "Intake")
     items = [IntakeItem(None, path.name, path) for path in args.files]
     try:
         plans = collect_intake_plans(
@@ -115,17 +134,33 @@ def run(
             receipt_date_default=args.receipt_date,
             payee_default=args.payee,
         )
+        plans = select_receipt_destinations(
+            plans,
+            receipt_folder_tree.folders,
+            input_reader,
+            writer,
+            default_folder=intake_folder,
+        )
     except IntakeAborted:
         writer("Upload cancelled; no Drive changes were made.")
         return 0
-    validate_intake_plans(plans, existing_items)
+    existing_items_by_folder_id = list_selected_destination_items(
+        drive_service,
+        plans,
+        file_lister,
+    )
+    validate_destination_plans(plans, existing_items_by_folder_id)
 
     if not plans:
         writer("No receipts were selected for upload.")
         return 0
     if not args.apply:
         for plan in plans:
-            writer(f"WOULD UPLOAD: {plan.item.filename} -> {plan.new_name}")
+            assert plan.destination is not None
+            writer(
+                f"WOULD UPLOAD: {plan.item.filename} -> "
+                f"{plan.destination.path} / {plan.new_name}"
+            )
         return 0
 
     confirmation = input_reader(f"Upload {len(plans)} file(s) to Drive? [Y/n]: ")
@@ -135,8 +170,9 @@ def run(
 
     failed = 0
     for plan in plans:
+        assert plan.destination is not None
         try:
-            uploader(drive_service, plan, settings.intake_folder_id)
+            uploader(drive_service, plan, plan.destination.folder_id)
         except Exception as error:  # noqa: BLE001 - continue processing other receipts.
             failed += 1
             writer(
@@ -144,7 +180,7 @@ def run(
                 f"({type(error).__name__}: {error})"
             )
             continue
-        writer(f"UPLOADED: {plan.new_name}")
+        writer(f"UPLOADED: {plan.destination.path} / {plan.new_name}")
         move_source = input_reader("Move local source to Trash? [Y/n]: ")
         if move_source.lower() not in {"", "y"}:
             continue

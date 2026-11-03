@@ -321,15 +321,27 @@ def test_apply_rename_batches_groups_updates_in_sets_of_one_hundred() -> None:
             self.file_id = file_id
 
     class FakeFiles:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, object]] = []
+
         def update(
             self,
             *,
             fileId: str,
             body: dict[str, str],
             fields: str,
+            addParents: str | None = None,
+            removeParents: str | None = None,
         ) -> FakeUpdateRequest:
             assert body["name"]
             assert fields == "id,name"
+            self.calls.append(
+                {
+                    "fileId": fileId,
+                    "addParents": addParents,
+                    "removeParents": removeParents,
+                }
+            )
             return FakeUpdateRequest(fileId)
 
     class FakeBatch:
@@ -364,6 +376,8 @@ def test_apply_rename_batches_groups_updates_in_sets_of_one_hundred() -> None:
             file_id=str(index),
             row_numbers=str(index + 3),
             new_name=f"receipt-{index}.pdf",
+            add_parent_id="destination-folder" if index == 0 else None,
+            remove_parent_id="intake-folder" if index == 0 else None,
         )
         for index in range(101)
     ]
@@ -374,6 +388,11 @@ def test_apply_rename_batches_groups_updates_in_sets_of_one_hundred() -> None:
     assert result.changed == 101
     assert result.failed == 0
     assert [len(batch.requests) for batch in service.batches] == [100, 1]
+    assert service.file_resource.calls[0] == {
+        "fileId": "0",
+        "addParents": "destination-folder",
+        "removeParents": "intake-folder",
+    }
 
 
 def test_read_google_sheet_reads_values_and_receipt_hyperlinks() -> None:
