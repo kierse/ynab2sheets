@@ -31,7 +31,6 @@ class AppConfig:
     ynab_access_token_path: Path
     ynab_budget_id: str
     ynab_category_group_prefix: str
-    ynab_squash_split_flag: str
     ynab_ignore_category_group_prefixes: tuple[str, ...] = ()
     ynab_ignore_ready_to_assign_payee_ids: tuple[str, ...] = ()
     ynab_ready_to_assign_category_ids: tuple[str, ...] = ()
@@ -108,8 +107,6 @@ def load_config(path: Path) -> AppConfig:
             "ynab.ignore_flag is no longer supported; use Receipt Associations "
             "with Receipt Status 'Ignored'."
         )
-    squash_split_flag = _required_flag(ynab, "squash_split_flag")
-
     return AppConfig(
         credentials_path=Path(
             _required_string(google, "credentials_path", "google")
@@ -128,7 +125,6 @@ def load_config(path: Path) -> AppConfig:
         ynab_category_group_prefix=_required_string(
             ynab, "category_group_prefix", "ynab"
         ),
-        ynab_squash_split_flag=squash_split_flag,
         ynab_ignore_category_group_prefixes=_optional_string_list(
             ynab, "ignore_category_group_prefixes", "ynab"
         ),
@@ -139,15 +135,6 @@ def load_config(path: Path) -> AppConfig:
             ynab, "ready_to_assign_category_ids", "ynab"
         ),
     )
-
-
-def _required_flag(table: Mapping[str, Any], key: str) -> str:
-    value = _required_string(table, key, "ynab")
-    valid_flags = {"red", "orange", "yellow", "green", "blue", "purple"}
-    if value not in valid_flags:
-        allowed_values = ", ".join(sorted(valid_flags))
-        raise ConfigError(f"ynab.{key} must be one of: {allowed_values}.")
-    return value
 
 
 def _optional_nonnegative_int(

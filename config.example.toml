@@ -24,7 +24,6 @@ match_date_window_days = 3
 access_token_path = "/path/to/ynab-access-token.txt"
 budget_id = "your-rental-budget-id"
 category_group_prefix = "🏠 10 Irene > "
-squash_split_flag = "blue"
 # Exclude another property's activity from both Audit and Accountant View.
 ignore_category_group_prefixes = []
 # Applies only to Ready-to-Assign transactions, never category-coded expenses.

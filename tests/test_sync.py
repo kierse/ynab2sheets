@@ -24,6 +24,7 @@ from ynab2sheets.sync import (
     MISSING_RECEIPT_STATUS,
     NO_RECEIPT_STATUS,
     RECEIPT_ASSOCIATIONS_HEADERS,
+    SQUASHED_HEADERS,
     TENANCIES_HEADERS,
     AccountantRow,
     Annotation,
@@ -39,6 +40,7 @@ from ynab2sheets.sync import (
     build_annotations,
     initialize_manual_entries_sheet,
     initialize_receipt_associations_sheet,
+    initialize_squashed_sheet,
     initialize_tenancies_sheet,
     merge_accountant_rows,
     prepare_accountant_rows,
@@ -46,6 +48,7 @@ from ynab2sheets.sync import (
     read_annotations_sheet,
     read_manual_entries_sheet,
     read_receipt_associations_sheet,
+    read_squashed_parent_ids_sheet,
     read_tenancies_sheet,
     rebuild_audit_sheet,
     run,
@@ -104,7 +107,12 @@ def test_prepare_audit_rows_filters_and_parses_rental_transactions() -> None:
     ]
 
     preparation = prepare_audit_rows(
-        transactions, categories, _accounts(), (), settings
+        transactions,
+        categories,
+        _accounts(),
+        (),
+        settings,
+        squash_parent_ids=("split",),
     )
 
     assert len(preparation.audit_rows) == 4
@@ -158,6 +166,36 @@ def test_prepare_audit_rows_accepts_a_single_type_category() -> None:
     assert preparation.audit_rows[0].type_1 == "Losses"
     assert preparation.audit_rows[0].type_2 == ""
     assert preparation.report.validation_issues == ()
+
+
+def test_prepare_audit_rows_uses_the_squashed_tab_not_ynab_flags() -> None:
+    categories = {
+        "hydro": CategoryInfo("hydro", "🏠 10 Irene > Main", "Utility > Hydro")
+    }
+    transactions = [
+        {
+            **_transaction("blue-flagged", flag_color="blue"),
+            "subtransactions": [_subtransaction("blue-child", "hydro")],
+        },
+        {
+            **_transaction("instructed", flag_color=None),
+            "subtransactions": [_subtransaction("instructed-child", "hydro")],
+        },
+    ]
+
+    preparation = prepare_audit_rows(
+        transactions,
+        categories,
+        _accounts(),
+        (),
+        _settings(),
+        squash_parent_ids=("instructed",),
+    )
+
+    assert [(row.parent_transaction_id, row.squash_split) for row in preparation.audit_rows] == [
+        ("blue-flagged", False),
+        ("instructed", True),
+    ]
 
 
 def test_prepare_audit_rows_keeps_ignored_split_child_out_of_accountant_view() -> None:
@@ -516,6 +554,7 @@ def test_run_preflight_keeps_ignored_association_in_audit_without_sheet_changes(
         receipt_association_reader=lambda _service, _spreadsheet, _sheet: (
             ReceiptAssociation("transaction", "", IGNORED_RECEIPT_STATUS),
         ),
+        squashed_parent_id_reader=lambda _service, _spreadsheet, _sheet: frozenset(),
         drive_file_lister=lambda _service, _folder: {},
     )
 
@@ -528,7 +567,8 @@ def test_run_preflight_keeps_ignored_association_in_audit_without_sheet_changes(
     assert "Automatic receipt matches: 0 (0 split; 0 source rows linked)" in messages
     assert messages[-1] == (
         "Would rebuild 'Audit' with 1 Audit rows, initialize 'Tenancies', "
-        "'Manual Entries', and 'Receipt Associations' if missing, refresh "
+        "'Manual Entries', 'Receipt Associations', and 'Squashed' if "
+        "missing, refresh "
         "'Annotations', and rebuild "
         "'Accountant View' with 0 rows using 0 Tenancies rows and 0 Manual "
         "Entries rows. "
@@ -570,6 +610,7 @@ def test_run_logs_configured_exclusions_when_verbose(
         manual_entries_reader=lambda _service, _spreadsheet, _sheet: (),
         annotations_reader=lambda _service, _spreadsheet, _sheet: {},
         receipt_association_reader=lambda _service, _spreadsheet, _sheet: (),
+        squashed_parent_id_reader=lambda _service, _spreadsheet, _sheet: frozenset(),
         drive_file_lister=lambda _service, _folder: {},
     )
 
@@ -593,6 +634,7 @@ def test_run_apply_rebuilds_all_sync_tabs(tmp_path: Path) -> None:
     tenancy_initializations: list[tuple[Any, str, str]] = []
     manual_entry_initializations: list[tuple[Any, str, str]] = []
     receipt_associations_initializations: list[tuple[Any, str, str]] = []
+    squashed_initializations: list[tuple[Any, str, str]] = []
     sheet_value_writes: list[tuple[Any, str, str, tuple[tuple[Any, ...], ...]]] = []
     manual_entry = AccountantRow(
         transaction_date=date(2026, 10, 1),
@@ -653,6 +695,10 @@ def test_run_apply_rebuilds_all_sync_tabs(tmp_path: Path) -> None:
         receipt_associations_sheet_initializer=lambda service, spreadsheet, sheet: _initialize_receipt_associations(
             service, spreadsheet, sheet, receipt_associations_initializations
         ),
+        squashed_parent_id_reader=lambda _service, _spreadsheet, _sheet: frozenset(),
+        squashed_sheet_initializer=lambda service, spreadsheet, sheet: _initialize_squashed(
+            service, spreadsheet, sheet, squashed_initializations
+        ),
         receipt_association_reader=lambda _service, _spreadsheet, _sheet: (
             ReceiptAssociation("transaction", "", NO_RECEIPT_STATUS),
         ),
@@ -674,6 +720,9 @@ def test_run_apply_rebuilds_all_sync_tabs(tmp_path: Path) -> None:
     ]
     assert receipt_associations_initializations == [
         (sheets_service, "spreadsheet-id", "Receipt Associations")
+    ]
+    assert squashed_initializations == [
+        (sheets_service, "spreadsheet-id", "Squashed")
     ]
     assert annotation_reads == [(sheets_service, "spreadsheet-id", "Annotations")]
     assert sheet_value_writes == [
@@ -1190,6 +1239,38 @@ def test_read_annotations_sheet_accepts_legacy_parent_id_header() -> None:
     }
 
 
+def test_read_squashed_parent_ids_sheet_reads_unique_parent_ids() -> None:
+    service = _FakeSheetsService(
+        existing_sheet_names=["Squashed"],
+        squashed_parent_id_values=[
+            list(SQUASHED_HEADERS),
+            ["split-parent"],
+            [],
+            ["old-parent"],
+        ],
+    )
+
+    parent_transaction_ids = read_squashed_parent_ids_sheet(
+        service, "spreadsheet-id", "Squashed"
+    )
+
+    assert parent_transaction_ids == frozenset({"split-parent", "old-parent"})
+
+
+def test_read_squashed_parent_ids_sheet_rejects_duplicate_ids() -> None:
+    service = _FakeSheetsService(
+        existing_sheet_names=["Squashed"],
+        squashed_parent_id_values=[
+            list(SQUASHED_HEADERS),
+            ["split-parent"],
+            ["split-parent"],
+        ],
+    )
+
+    with pytest.raises(ValueError, match="duplicate YNAB parent transaction ID"):
+        read_squashed_parent_ids_sheet(service, "spreadsheet-id", "Squashed")
+
+
 def test_read_manual_entries_sheet_reads_valid_rows() -> None:
     service = _FakeSheetsService(
         existing_sheet_names=["Manual Entries"],
@@ -1482,6 +1563,47 @@ def test_initialize_receipt_associations_sheet_leaves_existing_human_data_untouc
     assert service.update_requests == []
 
 
+def test_initialize_squashed_sheet_creates_headers_only_when_missing() -> None:
+    service = _FakeSheetsService(existing_sheet_names=[])
+
+    created = initialize_squashed_sheet(service, "spreadsheet-id", "Squashed")
+
+    assert created is True
+    assert service.clear_requests == []
+    assert service.batch_update_requests == [
+        {
+            "spreadsheetId": "spreadsheet-id",
+            "body": {
+                "requests": [
+                    {"addSheet": {"properties": {"title": "Squashed"}}}
+                ]
+            },
+        }
+    ]
+    assert service.update_requests == [
+        {
+            "spreadsheetId": "spreadsheet-id",
+            "range": "'Squashed'!A1",
+            "valueInputOption": "RAW",
+            "body": {
+                "majorDimension": "ROWS",
+                "values": [list(SQUASHED_HEADERS)],
+            },
+        }
+    ]
+
+
+def test_initialize_squashed_sheet_leaves_existing_data_untouched() -> None:
+    service = _FakeSheetsService(existing_sheet_names=["Squashed"])
+
+    created = initialize_squashed_sheet(service, "spreadsheet-id", "Squashed")
+
+    assert created is False
+    assert service.batch_update_requests == []
+    assert service.clear_requests == []
+    assert service.update_requests == []
+
+
 def test_audit_sheet_values_preserve_raw_ynab_audit_data() -> None:
     categories = {
         "hydro": CategoryInfo("hydro", "🏠 10 Irene > Main", "Utility > Hydro")
@@ -1630,7 +1752,6 @@ def _settings(**overrides: Any) -> AppConfig:
         "ynab_access_token_path": Path("ynab-token.txt"),
         "ynab_budget_id": "budget-id",
         "ynab_category_group_prefix": "🏠 10 Irene > ",
-        "ynab_squash_split_flag": "blue",
     }
     values.update(overrides)
     return AppConfig(**values)
@@ -1787,6 +1908,16 @@ def _initialize_receipt_associations(
     return False
 
 
+def _initialize_squashed(
+    service: Any,
+    spreadsheet_id: str,
+    sheet_name: str,
+    calls: list[tuple[Any, str, str]],
+) -> bool:
+    calls.append((service, spreadsheet_id, sheet_name))
+    return False
+
+
 def _write_values(
     service: Any,
     spreadsheet_id: str,
@@ -1815,12 +1946,14 @@ class _FakeSheetsService:
         tenancy_values: list[list[str]] | None = None,
         manual_entry_values: list[list[Any]] | None = None,
         receipt_association_values: list[list[str]] | None = None,
+        squashed_parent_id_values: list[list[str]] | None = None,
     ):
         self._existing_sheet_names = existing_sheet_names
         self._annotation_values = annotation_values or []
         self._tenancy_values = tenancy_values or []
         self._manual_entry_values = manual_entry_values or []
         self._receipt_association_values = receipt_association_values or []
+        self._squashed_parent_id_values = squashed_parent_id_values or []
         self.get_requests: list[Mapping[str, Any]] = []
         self.value_get_requests: list[Mapping[str, Any]] = []
         self.batch_update_requests: list[Mapping[str, Any]] = []
@@ -1839,6 +1972,8 @@ class _FakeSheetsService:
                 values = self._manual_entry_values
             elif kwargs["range"].endswith("'Receipt Associations'!A:C"):
                 values = self._receipt_association_values
+            elif kwargs["range"].endswith("'Squashed'!A:A"):
+                values = self._squashed_parent_id_values
             else:
                 values = self._annotation_values
             return _FakeRequest({"values": values})

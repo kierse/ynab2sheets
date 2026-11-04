@@ -182,15 +182,14 @@ default it previews the number of rows that would be written; it does not
 change Google Sheets. Put your YNAB personal access token as the only text in
 the file configured by `ynab.access_token_path`, outside this repository.
 
-The `ynab` configuration also selects the rental budget, rental category-group
-prefix, and the flag color that squashes split transactions:
+The `ynab` configuration selects the rental budget and rental category-group
+prefix:
 
 ```toml
 [ynab]
 access_token_path = "/path/to/ynab-access-token.txt"
 budget_id = "your-rental-budget-id"
 category_group_prefix = "🏠 10 Irene > "
-squash_split_flag = "blue"
 # Optional permanent exclusions. Matching rows do not enter Audit or Accountant View.
 ignore_category_group_prefixes = ["🏠 Other Property > "]
 # Applies only to transactions categorized Ready to Assign.
@@ -216,11 +215,10 @@ the `Tenancies` tab. Each
 prospective Audit row includes its YNAB account and a transaction type derived
 from the account type: checking, savings, and cash are `Debit`; credit cards are
 `Credit`. Unsupported account types are reported without guessing. It expands
-splits into prospective Audit rows, excludes the Ignore flag and transfers, and
-reports category-convention problems without guessing. Category names may be
-either `Type 1` or `Type 1 > Type 2` with an optional third schedule segment. A
-split with the Squash flag is marked for later consolidation in the Accountant
-View.
+splits into prospective Audit rows, excludes transfers and configured
+non-rental activity, and reports category-convention problems without guessing.
+Category names may be either `Type 1` or `Type 1 > Type 2` with an optional
+third schedule segment.
 
 `Tenancies` is a human-owned tab. It maps the exact YNAB tenant payee to a unit
 for an inclusive date range, so old transactions retain their historical tenant
@@ -256,7 +254,7 @@ Tag, Receipt URLs, and Comments are optional. Receipt URLs may be separated by
 new lines. The tab is read and validated on every sync, including a dry run;
 an applied sync creates it with headers when missing but never modifies it.
 
-Add `--apply` to create or fully rebuild three tool-owned tabs:
+Add `--apply` to rebuild the sync-managed tabs:
 
 - `Audit` contains only raw YNAB-derived data and is intentionally replaced on
   every applied sync; no human-maintained data belongs there. It includes each
@@ -272,9 +270,9 @@ Add `--apply` to create or fully rebuild three tool-owned tabs:
   are never silently lost. Clearing a tag removes its row on the next applied
   sync. An older `YNAB Parent Transaction ID` header is accepted once and
   upgraded to `YNAB Transaction ID` by the next applied sync. A squashed split
-  must resolve to one common tag; use a parent tag or remove its squash flag
-  when individual child tags differ. Do not add other data to this tool-owned
-  tab.
+  must resolve to one common tag; use a parent tag or remove the parent ID from
+  `Squashed` when individual child tags differ. Do not add other data to this
+  tool-owned tab.
 - `Accountant View` is rebuilt from Audit, active annotations, and Manual
   Entries. It follows the ledger's clean layout—date, unit, payee, types, tag,
   amount, and YNAB memo—without raw IDs or Audit-row links. It also includes
@@ -288,12 +286,26 @@ Add `--apply` to create or fully rebuild three tool-owned tabs:
   custom conditional-format formula for the Accountant View data range:
   `=AND($G2<0,$I2="Missing")`.
 
+`Squashed` identifies the split transactions that should be consolidated in
+Accountant View. Add only the parent transaction ID from
+Audit's `YNAB Parent Transaction ID` column—never a child `YNAB Source ID`:
+
+| YNAB Parent Transaction ID |
+| --- |
+| parent-transaction-id |
+
+Sync never changes this tab. An ordinary split remains multiple Accountant View
+rows. A listed split becomes one `Main` row only when every included child has
+the same `Type 1`, `Type 2`, receipt status, receipt URL set, and tag. Otherwise
+Sync reports a validation issue and omits it from Accountant View until
+corrected.
+
 An applied sync also creates the human-owned `Manual Entries` and `Receipt
-Associations` tabs if they are missing. `Receipt Associations` has `YNAB Source
-ID`, `Receipt URL`, and `Receipt Status` columns; add one row for each
-relationship. The same receipt URL may appear in multiple rows and a
-transaction may appear in multiple rows. To record that a source transaction
-needs no receipt, leave `Receipt URL` blank and enter `No
+Associations` tabs if they are missing, and creates `Squashed` when it is
+missing. `Receipt Associations` has `YNAB Source ID`, `Receipt URL`, and
+`Receipt Status` columns; add one row for each relationship. The same receipt
+URL may appear in multiple rows and a transaction may appear in multiple rows.
+To record that a source transaction needs no receipt, leave `Receipt URL` blank and enter `No
 receipt` in `Receipt Status`; the transaction remains in both ledger views but
 is excluded from receipt-matching diagnostics and its Accountant View Receipt
 Status is `No receipt`. To omit a source transaction
@@ -306,14 +318,8 @@ association with an unknown source ID is reported as a validation issue. A
 receipt link or `No receipt` status is authoritative: its source row is
 excluded from automatic matching and unmatched-receipt reporting; linked Drive
 files are also excluded from those reports. `Ignored` cannot be used on a
-source row belonging to a split marked with the YNAB squash flag; Sync fails
+source row belonging to a split listed in `Squashed`; Sync fails
 before writing any Sheets data in that case.
-
-An ordinary split remains multiple Accountant View rows. A split using the
-configured Squash flag becomes one `Main` row only when every included split
-row has the same `Type 1`, `Type 2`, receipt status, and set of receipt URLs;
-otherwise it is reported as a validation issue and omitted from Accountant View
-until it is corrected.
 
 Configured category-group prefixes permanently exclude matching activity from
 both Audit and Accountant View. Configured Ready-to-Assign payee IDs do the

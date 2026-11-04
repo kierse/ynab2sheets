@@ -26,7 +26,6 @@ intake_folder_id = "intake-folder-id"
 access_token_path = "/secure/ynab-token.txt"
 budget_id = "budget-id"
 category_group_prefix = "🏠 10 Irene > "
-squash_split_flag = "blue"
 """.strip(),
         encoding="utf-8",
     )
@@ -70,7 +69,6 @@ match_date_window_days = 7
 access_token_path = "ynab-token.txt"
 budget_id = "budget-id"
 category_group_prefix = "🏠 10 Irene > "
-squash_split_flag = "blue"
 ignore_category_group_prefixes = ["🏠 Other Property > "]
 ignore_ready_to_assign_payee_ids = ["other-property-payee-id"]
 ready_to_assign_category_ids = ["contingency-category-id"]
@@ -115,7 +113,6 @@ intake_folder_id = "intake-folder-id"
 access_token_path = "ynab-token.txt"
 budget_id = "budget-id"
 category_group_prefix = "🏠 10 Irene > "
-squash_split_flag = "blue"
 """.strip(),
         encoding="utf-8",
     )
@@ -146,7 +143,6 @@ access_token_path = "ynab-token.txt"
 budget_id = "budget-id"
 category_group_prefix = "🏠 10 Irene > "
 ignore_flag = "red"
-squash_split_flag = "blue"
 """.strip(),
         encoding="utf-8",
     )

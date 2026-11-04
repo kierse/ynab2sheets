@@ -31,7 +31,6 @@ TEST_CONFIG = AppConfig(
     ynab_access_token_path=Path("ynab-token.txt"),
     ynab_budget_id="budget-id",
     ynab_category_group_prefix="🏠 10 Irene > ",
-    ynab_squash_split_flag="blue",
 )
 
 

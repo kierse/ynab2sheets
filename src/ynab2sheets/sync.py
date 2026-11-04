@@ -48,6 +48,8 @@ ManualEntriesReader = Callable[[Any, str, str], Sequence["AccountantRow"]]
 ManualEntriesSheetInitializer = Callable[[Any, str, str], bool]
 ReceiptAssociationsSheetInitializer = Callable[[Any, str, str], bool]
 ReceiptAssociationReader = Callable[[Any, str, str], Sequence["ReceiptAssociation"]]
+SquashedParentIdReader = Callable[[Any, str, str], frozenset[str]]
+SquashedSheetInitializer = Callable[[Any, str, str], bool]
 DriveFileLister = Callable[[Any, str], Mapping[str, str]]
 SheetValuesWriter = Callable[[Any, str, str, Sequence[Sequence["CellValue"]]], None]
 CellValue = str | float | bool
@@ -57,6 +59,7 @@ ACCOUNTANT_VIEW_SHEET_NAME = "Accountant View"
 TENANCIES_SHEET_NAME = "Tenancies"
 MANUAL_ENTRIES_SHEET_NAME = "Manual Entries"
 RECEIPT_ASSOCIATIONS_SHEET_NAME = "Receipt Associations"
+SQUASHED_SHEET_NAME = "Squashed"
 ACCOUNTANT_VIEW_STATUS_INCLUDED = "Included"
 ACCOUNTANT_VIEW_STATUS_NEEDS_TENANCY = "Needs tenancy mapping"
 ACCOUNTANT_VIEW_STATUS_IGNORED = "Ignored"
@@ -122,6 +125,7 @@ RECEIPT_ASSOCIATIONS_HEADERS = (
     "Receipt URL",
     "Receipt Status",
 )
+SQUASHED_HEADERS = ("YNAB Parent Transaction ID",)
 
 
 @dataclass(frozen=True)
@@ -464,6 +468,7 @@ def prepare_audit_rows(
     tenancies: Sequence[Tenancy],
     settings: AppConfig,
     ignored_source_ids: Sequence[str] = (),
+    squash_parent_ids: Sequence[str] = (),
 ) -> SyncPreparation:
     """Filter and normalize YNAB data into future Audit rows without writing it."""
     rows: list[AuditRow] = []
@@ -472,6 +477,7 @@ def prepare_audit_rows(
     known_source_ids: set[str] = set()
     split_child_source_ids_by_parent: dict[str, frozenset[str]] = {}
     ignored_source_id_set = frozenset(ignored_source_ids)
+    squash_parent_id_set = frozenset(squash_parent_ids)
     skipped = {
         "deleted": 0,
         "unapproved": 0,
@@ -522,11 +528,7 @@ def prepare_audit_rows(
         known_source_ids.update(source_ids)
         if is_split:
             split_child_source_ids_by_parent[transaction_id] = source_ids
-        squash_split = (
-            is_split
-            and _flag(transaction.get("flag_color"))
-            == settings.ynab_squash_split_flag
-        )
+        squash_split = is_split and transaction_id in squash_parent_id_set
         parent_payee = _text(transaction.get("payee_name")) if is_split else ""
         parent_amount = (
             _milliunits_to_decimal(transaction.get("amount")) if is_split else None
@@ -748,7 +750,8 @@ def apply_receipt_association_exclusions(
         )
         raise ValueError(
             "Receipt Associations cannot mark a source ID Ignored in a squashed "
-            f"split: {details}. Remove Ignored or the YNAB squash flag."
+            f"split: {details}. Remove Ignored or the parent ID in "
+            f"{SQUASHED_SHEET_NAME!r}."
         )
     unknown_source_ids = sorted(ignored_source_ids.difference(all_known_source_ids))
     return ReceiptAssociationExclusionPreparation(
@@ -815,6 +818,8 @@ def run(
     receipt_associations_sheet_initializer: ReceiptAssociationsSheetInitializer
     | None = None,
     receipt_association_reader: ReceiptAssociationReader | None = None,
+    squashed_parent_id_reader: SquashedParentIdReader | None = None,
+    squashed_sheet_initializer: SquashedSheetInitializer | None = None,
     drive_file_lister: DriveFileLister = list_files_in_folder_tree,
     sheet_values_writer: SheetValuesWriter | None = None,
 ) -> int:
@@ -841,6 +846,12 @@ def run(
     receipt_associations = read_receipt_associations(
         sheets_service, settings.spreadsheet_id, RECEIPT_ASSOCIATIONS_SHEET_NAME
     )
+    read_squashed_parent_ids = (
+        squashed_parent_id_reader or read_squashed_parent_ids_sheet
+    )
+    squash_parent_ids = read_squashed_parent_ids(
+        sheets_service, settings.spreadsheet_id, SQUASHED_SHEET_NAME
+    )
     preparation = prepare_audit_rows(
         transactions,
         categories,
@@ -848,6 +859,7 @@ def run(
         tenancies,
         settings,
         ignored_receipt_association_source_ids(receipt_associations),
+        squash_parent_ids=squash_parent_ids,
     )
     association_exclusion_preparation = apply_receipt_association_exclusions(
         preparation.audit_rows,
@@ -913,8 +925,8 @@ def run(
         writer(
             f"Would rebuild {AUDIT_SHEET_NAME!r} with {report.audit_rows} Audit rows, "
             f"initialize {TENANCIES_SHEET_NAME!r}, {MANUAL_ENTRIES_SHEET_NAME!r}, "
-            "and "
-            f"{RECEIPT_ASSOCIATIONS_SHEET_NAME!r} if missing, refresh "
+            f"{RECEIPT_ASSOCIATIONS_SHEET_NAME!r}, and "
+            f"{SQUASHED_SHEET_NAME!r} if missing, refresh "
             f"{ANNOTATIONS_SHEET_NAME!r}, and rebuild "
             f"{ACCOUNTANT_VIEW_SHEET_NAME!r} with {report.accountant_rows} rows "
             f"using {len(tenancies)} Tenancies rows and {len(manual_entries)} "
@@ -938,6 +950,10 @@ def run(
     )
     receipt_associations_created = initialize_receipt_associations(
         sheets_service, settings.spreadsheet_id, RECEIPT_ASSOCIATIONS_SHEET_NAME
+    )
+    initialize_squashed = squashed_sheet_initializer or initialize_squashed_sheet
+    squashed_created = initialize_squashed(
+        sheets_service, settings.spreadsheet_id, SQUASHED_SHEET_NAME
     )
     write_audit_sheet = audit_sheet_writer or rebuild_audit_sheet
     write_audit_sheet(
@@ -978,6 +994,11 @@ def run(
         writer(
             f"Created empty {RECEIPT_ASSOCIATIONS_SHEET_NAME!r} tab. Add one row "
             "per YNAB source transaction with a receipt URL or Receipt Status."
+        )
+    if squashed_created:
+        writer(
+            f"Created empty {SQUASHED_SHEET_NAME!r} tab. Add the parent "
+            "transaction IDs that should be squashed, then run sync again."
         )
     return 0
 
@@ -1262,7 +1283,7 @@ def prepare_accountant_rows(
     tags: Mapping[str, str],
     no_receipt_source_ids: Sequence[str] = (),
 ) -> tuple[tuple[AccountantRow, ...], tuple[str, ...]]:
-    """Build clean rows and reject Squash-flagged splits with incompatible data."""
+    """Build clean rows and reject marked splits with incompatible data."""
     included_audit_rows = tuple(
         row
         for row in audit_rows
@@ -1502,6 +1523,41 @@ def read_annotations_sheet(
             status=_row_text(row, 2),
         )
     return annotations
+
+
+def read_squashed_parent_ids_sheet(
+    service: Any, spreadsheet_id: str, sheet_name: str
+) -> frozenset[str]:
+    """Read human-maintained split parent IDs, if the tab exists."""
+    if sheet_name not in _sheet_names(service, spreadsheet_id):
+        return frozenset()
+    response = service.spreadsheets().values().get(
+        spreadsheetId=spreadsheet_id,
+        range=f"'{sheet_name}'!A:A",
+        majorDimension="ROWS",
+    ).execute()
+    values = response.get("values", [])
+    if not values:
+        return frozenset()
+    if values[0] != list(SQUASHED_HEADERS):
+        raise ValueError(
+            f"{sheet_name!r} must begin with these headers: "
+            f"{', '.join(SQUASHED_HEADERS)}."
+        )
+    parent_transaction_ids: set[str] = set()
+    for row_number, row in enumerate(values[1:], start=2):
+        if not isinstance(row, list):
+            raise TypeError(f"{sheet_name!r} row {row_number} is not valid.")
+        parent_transaction_id = _row_text(row, 0)
+        if not parent_transaction_id:
+            continue
+        if parent_transaction_id in parent_transaction_ids:
+            raise ValueError(
+                f"{sheet_name!r} has duplicate YNAB parent transaction ID "
+                f"{parent_transaction_id!r}."
+            )
+        parent_transaction_ids.add(parent_transaction_id)
+    return frozenset(parent_transaction_ids)
 
 
 def read_tenancies_sheet(
@@ -1814,6 +1870,15 @@ def initialize_receipt_associations_sheet(
     """Create a blank human-owned receipt-association tab when it is missing."""
     return _initialize_human_sheet(
         service, spreadsheet_id, sheet_name, RECEIPT_ASSOCIATIONS_HEADERS
+    )
+
+
+def initialize_squashed_sheet(
+    service: Any, spreadsheet_id: str, sheet_name: str
+) -> bool:
+    """Create a blank human-owned Squashed tab when it is missing."""
+    return _initialize_human_sheet(
+        service, spreadsheet_id, sheet_name, SQUASHED_HEADERS
     )
 
 
