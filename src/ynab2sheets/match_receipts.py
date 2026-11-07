@@ -88,6 +88,14 @@ class ReceiptMatch:
 
 
 @dataclass(frozen=True)
+class OverriddenReceiptMatch:
+    """One automatic match that a source's manual resolution suppresses."""
+
+    source_id: str
+    match: ReceiptMatch
+
+
+@dataclass(frozen=True)
 class ReceiptAmbiguity:
     """One receipt with one or more possible YNAB parent transactions."""
 
@@ -186,9 +194,9 @@ def run(
             tuple(entry.source_id for entry in matchable_audit_entries),
         )
     )
+    all_receipt_filenames = drive_file_lister(drive_service, receipt_folder_id)
     receipt_filenames = without_manually_associated_files(
-        drive_file_lister(drive_service, receipt_folder_id),
-        manually_associated_file_ids,
+        all_receipt_filenames, manually_associated_file_ids
     )
     transactions, invalid_transactions = build_receipt_candidates(
         matchable_audit_entries,
@@ -197,6 +205,15 @@ def run(
         whole_split_ineligible_parent_ids,
     )
     receipts, invalid_receipts = parse_receipt_files(receipt_filenames)
+    all_receipts, _ = parse_receipt_files(all_receipt_filenames)
+    overridden_matches = find_overridden_receipt_matches(
+        all_receipts,
+        matchable_audit_entries,
+        args.year,
+        settings.receipt_match_date_window_days,
+        active_receipt_associations,
+        whole_split_ineligible_parent_ids,
+    )
     report = match_receipts(
         receipts,
         transactions,
@@ -214,6 +231,8 @@ def run(
         ignored_source_ids,
     )
     write_report(writer, args.year, report)
+    for match in overridden_matches:
+        writer("WARNING: " + format_overridden_receipt_match_warning(match))
     return 0
 
 
@@ -361,6 +380,67 @@ def resolved_manual_association_ids(
         if (file_id := parse_drive_file_id(association.receipt_url)) is not None
     )
     return source_ids, file_ids
+
+
+def find_overridden_receipt_matches(
+    receipts: Sequence[ReceiptFile],
+    audit_entries: Sequence[AuditEntry],
+    year: int,
+    date_window_days: int,
+    associations: Sequence[ReceiptAssociation],
+    whole_split_ineligible_parent_ids: Sequence[str] = (),
+) -> tuple[OverriddenReceiptMatch, ...]:
+    """Return matches enabled by removing one source's manual resolution only."""
+    audit_source_ids = tuple(entry.source_id for entry in audit_entries)
+    source_ids = tuple(
+        sorted(
+            {
+                association.source_id
+                for association in associations
+                if association.source_id in audit_source_ids
+            }
+        )
+    )
+    if not source_ids:
+        return ()
+
+    overridden_matches: list[OverriddenReceiptMatch] = []
+    for source_id in source_ids:
+        retained_associations = tuple(
+            association
+            for association in associations
+            if association.source_id != source_id
+        )
+        manually_associated_source_ids, manually_associated_file_ids = (
+            resolved_manual_association_ids(retained_associations, audit_source_ids)
+        )
+        candidates, _ = build_receipt_candidates(
+            audit_entries,
+            year,
+            manually_associated_source_ids,
+            whole_split_ineligible_parent_ids,
+        )
+        report = match_receipts(
+            receipts,
+            candidates,
+            date_window_days,
+            manually_associated_source_ids=manually_associated_source_ids,
+            manually_associated_receipt_file_ids=manually_associated_file_ids,
+        )
+        overridden_matches.extend(
+            OverriddenReceiptMatch(source_id, match)
+            for match in report.matches
+            if source_id in match.transaction.source_ids
+        )
+    return tuple(overridden_matches)
+
+
+def format_overridden_receipt_match_warning(match: OverriddenReceiptMatch) -> str:
+    """Describe one unique receipt match suppressed by Receipt Associations."""
+    return (
+        "Receipt Associations overrides an automatic receipt match for YNAB "
+        f"source ID(s) {match.source_id}: {match.match.receipt.filename!r}."
+    )
 
 
 def without_manually_associated_files(

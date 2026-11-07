@@ -317,9 +317,11 @@ automatic matches. An
 association with an unknown source ID is reported as a validation issue. A
 receipt link or `No receipt` status is authoritative: its source row is
 excluded from automatic matching and unmatched-receipt reporting; linked Drive
-files are also excluded from those reports. `Ignored` cannot be used on a
-source row belonging to a split listed in `Squashed`; Sync fails
-before writing any Sheets data in that case.
+files are also excluded from those reports. If removing a source's manual
+resolution would make a receipt uniquely match it, both `sync` and
+`match-receipts` emit a warning while preserving that resolution. `Ignored`
+cannot be used on a source row belonging to a split listed in `Squashed`; Sync
+fails before writing any Sheets data in that case.
 
 Configured category-group prefixes permanently exclude matching activity from
 both Audit and Accountant View. Configured Ready-to-Assign payee IDs do the

@@ -1128,6 +1128,8 @@ def apply_receipt_urls(
     from ynab2sheets.match_receipts import (
         AuditEntry,
         build_receipt_candidates,
+        find_overridden_receipt_matches,
+        format_overridden_receipt_match_warning,
         match_receipts,
         parse_receipt_files,
         receipt_file_url,
@@ -1192,13 +1194,28 @@ def apply_receipt_urls(
             manually_associated_source_ids,
             whole_split_ineligible_parent_ids,
         )
-        if not candidates:
+        if not candidates and not associations:
             continue
+        all_filenames = drive_file_lister(drive_service, folder_id)
         filenames = without_manually_associated_files(
-            drive_file_lister(drive_service, folder_id),
-            manually_associated_file_ids,
+            all_filenames, manually_associated_file_ids
         )
         receipts, _ = parse_receipt_files(filenames)
+        all_receipts, _ = parse_receipt_files(all_filenames)
+        for match in find_overridden_receipt_matches(
+            all_receipts,
+            audit_entries,
+            year,
+            settings.receipt_match_date_window_days,
+            associations,
+            whole_split_ineligible_parent_ids,
+        ):
+            LOGGER.warning(
+                "%s",
+                format_overridden_receipt_match_warning(match),
+            )
+        if not candidates:
+            continue
         report = match_receipts(
             receipts,
             candidates,

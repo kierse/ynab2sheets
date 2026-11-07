@@ -22,6 +22,7 @@ from ynab2sheets.match_receipts import (
 from ynab2sheets.sync import (
     AUDIT_HEADERS,
     IGNORED_RECEIPT_STATUS,
+    NO_RECEIPT_STATUS,
     ReceiptAssociation,
 )
 
@@ -385,6 +386,61 @@ def test_run_reports_manual_associations_without_unmatched_noise(tmp_path: Path)
     assert "Unmatched receipts: 0" in messages
     assert "Unmatched Audit transactions: 0" in messages
     assert "Manual receipt resolutions: 1 source rows; 1 receipt files" in messages
+
+
+def test_run_warns_when_no_receipt_has_a_unique_match(tmp_path: Path) -> None:
+    messages: list[str] = []
+    audit_entries = (
+        _audit_entry("source", "parent", "2026-09-02", "Home Depot", -30),
+    )
+
+    result = run(
+        argparse.Namespace(year=2026, settings=_settings(tmp_path)),
+        writer=messages.append,
+        service_factory=lambda _credentials, _token: (object(), object()),
+        audit_reader=lambda _service, _spreadsheet, _sheet: audit_entries,
+        receipt_association_reader=lambda _service, _spreadsheet, _sheet: (
+            ReceiptAssociation("source", "", NO_RECEIPT_STATUS),
+        ),
+        drive_file_lister=lambda _service, _folder: {
+            "receipt": "2026-09-01 - Home Depot - 30.00 - nails.pdf"
+        },
+    )
+
+    assert result == 0
+    assert (
+        "WARNING: Receipt Associations overrides an automatic receipt match for "
+        "YNAB source ID(s) source: '2026-09-01 - Home Depot - 30.00 - nails.pdf'."
+    ) in messages
+
+
+def test_run_does_not_warn_when_another_association_reserves_the_receipt(
+    tmp_path: Path,
+) -> None:
+    messages: list[str] = []
+    audit_entries = (
+        _audit_entry("overridden", "overridden", "2026-09-02", "Home Depot", -30),
+        _audit_entry("other", "other", "2026-09-02", "Other Payee", -10),
+    )
+
+    result = run(
+        argparse.Namespace(year=2026, settings=_settings(tmp_path)),
+        writer=messages.append,
+        service_factory=lambda _credentials, _token: (object(), object()),
+        audit_reader=lambda _service, _spreadsheet, _sheet: audit_entries,
+        receipt_association_reader=lambda _service, _spreadsheet, _sheet: (
+            ReceiptAssociation("overridden", "", NO_RECEIPT_STATUS),
+            ReceiptAssociation(
+                "other", "https://drive.google.com/file/d/receipt/view"
+            ),
+        ),
+        drive_file_lister=lambda _service, _folder: {
+            "receipt": "2026-09-01 - Home Depot - 30.00 - nails.pdf"
+        },
+    )
+
+    assert result == 0
+    assert not [message for message in messages if message.startswith("WARNING:")]
 
 
 def test_run_uses_ynab_split_structure_to_skip_partial_whole_split_match(

@@ -957,9 +957,12 @@ def test_apply_receipt_urls_does_not_match_parent_receipt_to_partial_split() -> 
     assert receipt_link_preparation.summary.unusable_audit_rows == 0
 
 
-def test_apply_receipt_urls_respects_manual_associations() -> None:
+def test_apply_receipt_urls_warns_when_manual_link_overrides_a_unique_match(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     audit_rows = (_audit_row("transaction", source_id="source"),)
     receipt_url = "https://drive.google.com/file/d/receipt-id/view"
+    caplog.set_level(logging.WARNING, logger="ynab2sheets.sync")
 
     receipt_link_preparation = apply_receipt_urls(
         audit_rows,
@@ -976,10 +979,19 @@ def test_apply_receipt_urls_respects_manual_associations() -> None:
     assert receipt_link_preparation.summary.automatic_matches == 0
     assert receipt_link_preparation.summary.unmatched_receipts == 0
     assert receipt_link_preparation.summary.unmatched_audit_rows == 0
+    assert caplog.messages == [
+        (
+            "Receipt Associations overrides an automatic receipt match for YNAB "
+            "source ID(s) source: '2026-09-21 - Test Payee - 1.00 - receipt.pdf'."
+        )
+    ]
 
 
-def test_apply_receipt_urls_respects_no_receipt_resolution() -> None:
+def test_apply_receipt_urls_warns_when_no_receipt_has_a_unique_match(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     audit_rows = (_audit_row("transaction", source_id="source"),)
+    caplog.set_level(logging.WARNING, logger="ynab2sheets.sync")
 
     receipt_link_preparation = apply_receipt_urls(
         audit_rows,
@@ -996,6 +1008,40 @@ def test_apply_receipt_urls_respects_no_receipt_resolution() -> None:
     assert receipt_link_preparation.summary.automatic_matches == 0
     assert receipt_link_preparation.summary.unmatched_receipts == 0
     assert receipt_link_preparation.summary.unmatched_audit_rows == 0
+    assert caplog.messages == [
+        (
+            "Receipt Associations overrides an automatic receipt match for YNAB "
+            "source ID(s) source: '2026-09-21 - Test Payee - 1.00 - receipt.pdf'."
+        )
+    ]
+
+
+def test_apply_receipt_urls_does_not_warn_when_another_association_reserves_receipt(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    audit_rows = (
+        _audit_row("overridden", source_id="overridden"),
+        _audit_row("other", source_id="other", payee="Other Payee", amount=Decimal(-10)),
+    )
+    caplog.set_level(logging.WARNING, logger="ynab2sheets.sync")
+
+    receipt_link_preparation = apply_receipt_urls(
+        audit_rows,
+        (
+            ReceiptAssociation("overridden", "", NO_RECEIPT_STATUS),
+            ReceiptAssociation(
+                "other", "https://drive.google.com/file/d/receipt-id/view"
+            ),
+        ),
+        _settings(),
+        object(),
+        lambda _service, _folder: {
+            "receipt-id": "2026-09-21 - Test Payee - 1.00 - receipt.pdf"
+        },
+    )
+
+    assert receipt_link_preparation.summary.automatic_matches == 0
+    assert caplog.messages == []
 
 
 def test_prepare_accountant_rows_labels_receipt_resolution() -> None:
