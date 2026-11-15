@@ -9,6 +9,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal, InvalidOperation
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -825,6 +826,7 @@ def run(
 ) -> int:
     """Preview or rebuild sync tabs, including Manual Entries in Accountant View."""
     settings: AppConfig = args.settings
+    apply = getattr(args, "apply", False)
     client = client_factory(load_access_token(settings.ynab_access_token_path))
     categories = client.fetch_categories(settings.ynab_budget_id)
     accounts = client.fetch_accounts(settings.ynab_budget_id)
@@ -832,22 +834,50 @@ def run(
     drive_service, sheets_service = google_services_factory(
         settings.credentials_path, settings.token_path
     )
-    read_tenancies = tenancy_reader or read_tenancies_sheet
+    uses_default_sheet_reader = any(
+        (
+            tenancy_reader is None,
+            manual_entries_reader is None,
+            receipt_association_reader is None,
+            squashed_parent_id_reader is None,
+            annotations_reader is None,
+        )
+    )
+    uses_default_sheet_writer = apply and any(
+        (
+            tenancies_sheet_initializer is None,
+            manual_entries_sheet_initializer is None,
+            receipt_associations_sheet_initializer is None,
+            squashed_sheet_initializer is None,
+            audit_sheet_writer is None,
+            sheet_values_writer is None,
+        )
+    )
+    sheet_names = (
+        _sheet_names(sheets_service, settings.spreadsheet_id)
+        if uses_default_sheet_reader or uses_default_sheet_writer
+        else None
+    )
+    read_tenancies = tenancy_reader or partial(
+        read_tenancies_sheet, sheet_names=sheet_names
+    )
+    read_manual_entries = manual_entries_reader or partial(
+        read_manual_entries_sheet, sheet_names=sheet_names
+    )
+    read_receipt_associations = receipt_association_reader or partial(
+        read_receipt_associations_sheet, sheet_names=sheet_names
+    )
+    read_squashed_parent_ids = squashed_parent_id_reader or partial(
+        read_squashed_parent_ids_sheet, sheet_names=sheet_names
+    )
     tenancies = read_tenancies(
         sheets_service, settings.spreadsheet_id, TENANCIES_SHEET_NAME
     )
-    read_manual_entries = manual_entries_reader or read_manual_entries_sheet
     manual_entries = read_manual_entries(
         sheets_service, settings.spreadsheet_id, MANUAL_ENTRIES_SHEET_NAME
     )
-    read_receipt_associations = (
-        receipt_association_reader or read_receipt_associations_sheet
-    )
     receipt_associations = read_receipt_associations(
         sheets_service, settings.spreadsheet_id, RECEIPT_ASSOCIATIONS_SHEET_NAME
-    )
-    read_squashed_parent_ids = (
-        squashed_parent_id_reader or read_squashed_parent_ids_sheet
     )
     squash_parent_ids = read_squashed_parent_ids(
         sheets_service, settings.spreadsheet_id, SQUASHED_SHEET_NAME
@@ -879,7 +909,9 @@ def run(
         preparation.whole_split_ineligible_parent_ids,
     )
     audit_rows = receipt_link_preparation.audit_rows
-    read_annotations = annotations_reader or read_annotations_sheet
+    read_annotations = annotations_reader or partial(
+        read_annotations_sheet, sheet_names=sheet_names
+    )
     existing_annotations = read_annotations(
         sheets_service, settings.spreadsheet_id, ANNOTATIONS_SHEET_NAME
     )
@@ -921,7 +953,7 @@ def run(
             exclusion.rule,
         )
     _write_report(report, writer)
-    if not getattr(args, "apply", False):
+    if not apply:
         writer(
             f"Would rebuild {AUDIT_SHEET_NAME!r} with {report.audit_rows} Audit rows, "
             f"initialize {TENANCIES_SHEET_NAME!r}, {MANUAL_ENTRIES_SHEET_NAME!r}, "
@@ -934,35 +966,39 @@ def run(
             "Add --apply to write them."
         )
         return 0
-    initialize_tenancies = tenancies_sheet_initializer or initialize_tenancies_sheet
+    initialize_tenancies = tenancies_sheet_initializer or partial(
+        initialize_tenancies_sheet, sheet_names=sheet_names
+    )
+    initialize_manual_entries = manual_entries_sheet_initializer or partial(
+        initialize_manual_entries_sheet, sheet_names=sheet_names
+    )
+    initialize_receipt_associations = receipt_associations_sheet_initializer or partial(
+        initialize_receipt_associations_sheet, sheet_names=sheet_names
+    )
+    initialize_squashed = squashed_sheet_initializer or partial(
+        initialize_squashed_sheet, sheet_names=sheet_names
+    )
+    write_audit_sheet = audit_sheet_writer or partial(
+        rebuild_audit_sheet, sheet_names=sheet_names
+    )
+    write_sheet_values = sheet_values_writer or partial(
+        rebuild_sheet_values, sheet_names=sheet_names
+    )
     tenancies_created = initialize_tenancies(
         sheets_service, settings.spreadsheet_id, TENANCIES_SHEET_NAME
-    )
-    initialize_manual_entries = (
-        manual_entries_sheet_initializer or initialize_manual_entries_sheet
     )
     manual_entries_created = initialize_manual_entries(
         sheets_service, settings.spreadsheet_id, MANUAL_ENTRIES_SHEET_NAME
     )
-    initialize_receipt_associations = (
-        receipt_associations_sheet_initializer
-        or initialize_receipt_associations_sheet
-    )
     receipt_associations_created = initialize_receipt_associations(
         sheets_service, settings.spreadsheet_id, RECEIPT_ASSOCIATIONS_SHEET_NAME
     )
-    initialize_squashed = squashed_sheet_initializer or initialize_squashed_sheet
     squashed_created = initialize_squashed(
         sheets_service, settings.spreadsheet_id, SQUASHED_SHEET_NAME
     )
-    write_audit_sheet = audit_sheet_writer or rebuild_audit_sheet
     write_audit_sheet(
-        sheets_service,
-        settings.spreadsheet_id,
-        AUDIT_SHEET_NAME,
-        audit_rows,
+        sheets_service, settings.spreadsheet_id, AUDIT_SHEET_NAME, audit_rows
     )
-    write_sheet_values = sheet_values_writer or rebuild_sheet_values
     write_sheet_values(
         sheets_service,
         settings.spreadsheet_id,
@@ -1493,18 +1529,28 @@ def rebuild_audit_sheet(
     spreadsheet_id: str,
     sheet_name: str,
     rows: Sequence[AuditRow],
+    *,
+    sheet_names: set[str] | None = None,
 ) -> None:
     """Create, clear, and replace the tool-owned Audit tab's values."""
     rebuild_sheet_values(
-        service, spreadsheet_id, sheet_name, audit_sheet_values(rows)
+        service,
+        spreadsheet_id,
+        sheet_name,
+        audit_sheet_values(rows),
+        sheet_names=sheet_names,
     )
 
 
 def read_annotations_sheet(
-    service: Any, spreadsheet_id: str, sheet_name: str
+    service: Any,
+    spreadsheet_id: str,
+    sheet_name: str,
+    *,
+    sheet_names: set[str] | None = None,
 ) -> Mapping[str, Annotation]:
     """Read manual tags from an existing Annotations tab, if it exists."""
-    if sheet_name not in _sheet_names(service, spreadsheet_id):
+    if sheet_name not in _known_sheet_names(service, spreadsheet_id, sheet_names):
         return {}
     response = service.spreadsheets().values().get(
         spreadsheetId=spreadsheet_id,
@@ -1543,10 +1589,14 @@ def read_annotations_sheet(
 
 
 def read_squashed_parent_ids_sheet(
-    service: Any, spreadsheet_id: str, sheet_name: str
+    service: Any,
+    spreadsheet_id: str,
+    sheet_name: str,
+    *,
+    sheet_names: set[str] | None = None,
 ) -> frozenset[str]:
     """Read human-maintained split parent IDs, if the tab exists."""
-    if sheet_name not in _sheet_names(service, spreadsheet_id):
+    if sheet_name not in _known_sheet_names(service, spreadsheet_id, sheet_names):
         return frozenset()
     response = service.spreadsheets().values().get(
         spreadsheetId=spreadsheet_id,
@@ -1578,10 +1628,14 @@ def read_squashed_parent_ids_sheet(
 
 
 def read_tenancies_sheet(
-    service: Any, spreadsheet_id: str, sheet_name: str
+    service: Any,
+    spreadsheet_id: str,
+    sheet_name: str,
+    *,
+    sheet_names: set[str] | None = None,
 ) -> tuple[Tenancy, ...]:
     """Read and validate human-maintained effective-dated tenancy records."""
-    if sheet_name not in _sheet_names(service, spreadsheet_id):
+    if sheet_name not in _known_sheet_names(service, spreadsheet_id, sheet_names):
         return ()
     response = service.spreadsheets().values().get(
         spreadsheetId=spreadsheet_id,
@@ -1625,10 +1679,14 @@ def read_tenancies_sheet(
 
 
 def read_manual_entries_sheet(
-    service: Any, spreadsheet_id: str, sheet_name: str
+    service: Any,
+    spreadsheet_id: str,
+    sheet_name: str,
+    *,
+    sheet_names: set[str] | None = None,
 ) -> tuple[AccountantRow, ...]:
     """Read human-maintained rows that supplement the Accountant View."""
-    if sheet_name not in _sheet_names(service, spreadsheet_id):
+    if sheet_name not in _known_sheet_names(service, spreadsheet_id, sheet_names):
         return ()
     response = service.spreadsheets().values().get(
         spreadsheetId=spreadsheet_id,
@@ -1679,10 +1737,14 @@ def read_manual_entries_sheet(
 
 
 def read_receipt_associations_sheet(
-    service: Any, spreadsheet_id: str, sheet_name: str
+    service: Any,
+    spreadsheet_id: str,
+    sheet_name: str,
+    *,
+    sheet_names: set[str] | None = None,
 ) -> tuple[ReceiptAssociation, ...]:
     """Read human-maintained receipt links, or no links when the tab is absent."""
-    if sheet_name not in _sheet_names(service, spreadsheet_id):
+    if sheet_name not in _known_sheet_names(service, spreadsheet_id, sheet_names):
         return ()
     response = (
         service.spreadsheets()
@@ -1864,38 +1926,70 @@ def resolve_tenancy(
 
 
 def initialize_tenancies_sheet(
-    service: Any, spreadsheet_id: str, sheet_name: str
+    service: Any,
+    spreadsheet_id: str,
+    sheet_name: str,
+    *,
+    sheet_names: set[str] | None = None,
 ) -> bool:
     """Create a blank human-owned Tenancies tab only when it is missing."""
     return _initialize_human_sheet(
-        service, spreadsheet_id, sheet_name, TENANCIES_HEADERS
+        service,
+        spreadsheet_id,
+        sheet_name,
+        TENANCIES_HEADERS,
+        sheet_names=sheet_names,
     )
 
 
 def initialize_manual_entries_sheet(
-    service: Any, spreadsheet_id: str, sheet_name: str
+    service: Any,
+    spreadsheet_id: str,
+    sheet_name: str,
+    *,
+    sheet_names: set[str] | None = None,
 ) -> bool:
     """Create a blank human-owned Manual Entries tab when it is missing."""
     return _initialize_human_sheet(
-        service, spreadsheet_id, sheet_name, MANUAL_ENTRIES_HEADERS
+        service,
+        spreadsheet_id,
+        sheet_name,
+        MANUAL_ENTRIES_HEADERS,
+        sheet_names=sheet_names,
     )
 
 
 def initialize_receipt_associations_sheet(
-    service: Any, spreadsheet_id: str, sheet_name: str
+    service: Any,
+    spreadsheet_id: str,
+    sheet_name: str,
+    *,
+    sheet_names: set[str] | None = None,
 ) -> bool:
     """Create a blank human-owned receipt-association tab when it is missing."""
     return _initialize_human_sheet(
-        service, spreadsheet_id, sheet_name, RECEIPT_ASSOCIATIONS_HEADERS
+        service,
+        spreadsheet_id,
+        sheet_name,
+        RECEIPT_ASSOCIATIONS_HEADERS,
+        sheet_names=sheet_names,
     )
 
 
 def initialize_squashed_sheet(
-    service: Any, spreadsheet_id: str, sheet_name: str
+    service: Any,
+    spreadsheet_id: str,
+    sheet_name: str,
+    *,
+    sheet_names: set[str] | None = None,
 ) -> bool:
     """Create a blank human-owned Squashed tab when it is missing."""
     return _initialize_human_sheet(
-        service, spreadsheet_id, sheet_name, SQUASHED_HEADERS
+        service,
+        spreadsheet_id,
+        sheet_name,
+        SQUASHED_HEADERS,
+        sheet_names=sheet_names,
     )
 
 
@@ -1904,9 +1998,12 @@ def _initialize_human_sheet(
     spreadsheet_id: str,
     sheet_name: str,
     headers: Sequence[str],
+    *,
+    sheet_names: set[str] | None = None,
 ) -> bool:
     """Create one human-owned tab and its headers without touching an existing tab."""
-    if sheet_name in _sheet_names(service, spreadsheet_id):
+    known_sheet_names = _known_sheet_names(service, spreadsheet_id, sheet_names)
+    if sheet_name in known_sheet_names:
         return False
     service.spreadsheets().batchUpdate(
         spreadsheetId=spreadsheet_id,
@@ -1918,6 +2015,7 @@ def _initialize_human_sheet(
         valueInputOption="RAW",
         body={"majorDimension": "ROWS", "values": [list(headers)]},
     ).execute()
+    known_sheet_names.add(sheet_name)
     return True
 
 
@@ -1926,9 +2024,16 @@ def rebuild_sheet_values(
     spreadsheet_id: str,
     sheet_name: str,
     values: Sequence[Sequence[CellValue]],
+    *,
+    sheet_names: set[str] | None = None,
 ) -> None:
     """Create, clear, and replace a tool-owned tab's values."""
-    _ensure_sheet(service, spreadsheet_id, sheet_name)
+    _ensure_sheet(
+        service,
+        spreadsheet_id,
+        sheet_name,
+        sheet_names=sheet_names,
+    )
     service.spreadsheets().values().clear(
         spreadsheetId=spreadsheet_id,
         range=f"'{sheet_name}'",
@@ -1955,11 +2060,28 @@ def _sheet_names(service: Any, spreadsheet_id: str) -> set[str]:
     }
 
 
-def _ensure_sheet(service: Any, spreadsheet_id: str, sheet_name: str) -> None:
+def _known_sheet_names(
+    service: Any,
+    spreadsheet_id: str,
+    sheet_names: set[str] | None,
+) -> set[str]:
+    """Return a supplied sheet catalog or load one for a standalone operation."""
+    return sheet_names if sheet_names is not None else _sheet_names(service, spreadsheet_id)
+
+
+def _ensure_sheet(
+    service: Any,
+    spreadsheet_id: str,
+    sheet_name: str,
+    *,
+    sheet_names: set[str] | None = None,
+) -> None:
     """Create a tool-owned tab when the configured spreadsheet lacks it."""
-    if sheet_name in _sheet_names(service, spreadsheet_id):
+    known_sheet_names = _known_sheet_names(service, spreadsheet_id, sheet_names)
+    if sheet_name in known_sheet_names:
         return
     service.spreadsheets().batchUpdate(
         spreadsheetId=spreadsheet_id,
         body={"requests": [{"addSheet": {"properties": {"title": sheet_name}}}]},
     ).execute()
+    known_sheet_names.add(sheet_name)

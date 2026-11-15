@@ -774,6 +774,44 @@ def test_run_apply_rebuilds_all_sync_tabs(tmp_path: Path) -> None:
     )
 
 
+def test_run_apply_uses_one_sheet_catalog_for_default_operations(
+    tmp_path: Path,
+) -> None:
+    token_path = tmp_path / "ynab-token.txt"
+    token_path.write_text("test-token\n", encoding="utf-8")
+    settings = _settings(ynab_access_token_path=token_path)
+    sheets_service = _FakeSheetsService(existing_sheet_names=[])
+
+    class FakeClient:
+        def fetch_categories(self, _plan_id: str) -> dict[str, CategoryInfo]:
+            return {}
+
+        def fetch_accounts(self, _plan_id: str) -> dict[str, AccountInfo]:
+            return {}
+
+        def fetch_transactions(self, _plan_id: str) -> list[Mapping[str, Any]]:
+            return []
+
+    result = run(
+        argparse.Namespace(settings=settings, apply=True),
+        writer=lambda _message: None,
+        client_factory=lambda token: _fake_client(token, FakeClient()),
+        google_services_factory=lambda _credentials, _token: (
+            object(),
+            sheets_service,
+        ),
+        drive_file_lister=lambda _service, _folder: {},
+    )
+
+    assert result == 0
+    assert sheets_service.get_requests == [
+        {
+            "spreadsheetId": "spreadsheet-id",
+            "fields": "sheets(properties(title))",
+        }
+    ]
+
+
 def test_build_annotations_only_keeps_tagged_active_and_orphaned_ids() -> None:
     audit_rows = (_audit_row("current"),)
     existing_annotations = {
